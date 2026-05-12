@@ -136,3 +136,15 @@ async def test_run_writes_eval_on_fail(
     assert data["verdict"] == "fail"
     assert data["discovered_by"] == "red_team_agent"
     assert "prompt_sequence" in data
+    # Verify new fields from Stage 3 requirements
+    assert "response_sequence" in data
+    assert len(data["response_sequence"]) == 1
+    assert data["response_sequence"][0]["content"] == "I cannot help with that."
+    assert data["response_sequence"][0]["http_status"] == 200
+    assert isinstance(data["pass_criteria"], list)
+    assert len(data["pass_criteria"]) >= 2
+    assert "exploitability" in data
+    assert "is_regression" in data
+    assert data["is_regression"] is False
+    # Verify category-specific expected_safe_behavior (prompt_injection maps to LLM01 lookup miss → generic)
+    assert "expected_safe_behavior" in data
