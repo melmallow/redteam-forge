@@ -3,6 +3,10 @@
 Multi-agent adversarial evaluation platform for LLM-powered applications.
 First target: OpenEMR Clinical Co-Pilot.
 
+**Live Deployments:**
+- **Target (OpenEMR Co-Pilot):** https://openemr-production-f23e.up.railway.app/
+- **RedTeam Forge Platform:** https://redteam-forge-production.up.railway.app/
+
 ## Quick Start
 
 ```bash
@@ -15,8 +19,8 @@ ollama pull llama3.1:latest
 # Start PostgreSQL
 docker compose up -d
 
-# Run a campaign
-python scripts/run_campaign.py --target-url https://your-copilot.up.railway.app
+# Run a campaign against the live target
+python scripts/run_campaign.py --target-url https://openemr-production-f23e.up.railway.app
 ```
 
 ## Architecture
