@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from uuid import UUID
 
 from langchain_core.messages import HumanMessage, SystemMessage
 from langchain_ollama import ChatOllama
@@ -73,7 +72,7 @@ class RedTeamAgent:
         )
 
         return AttackResult(
-            campaign_id=UUID(campaign_id),
+            campaign_id=campaign_id,
             category=plan.category,
             subcategory=plan.subcategory,
             attack_strategy=plan.strategy_hint,

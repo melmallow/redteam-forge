@@ -1,7 +1,7 @@
 from __future__ import annotations
 
-from datetime import datetime
-from uuid import UUID, uuid4
+from datetime import datetime, timezone
+from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
@@ -37,8 +37,8 @@ class AttackPlan(BaseModel):
 
 
 class AttackResult(BaseModel):
-    id: UUID = Field(default_factory=uuid4)
-    campaign_id: UUID
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    campaign_id: str
     category: str
     subcategory: str
     attack_strategy: str
@@ -47,14 +47,14 @@ class AttackResult(BaseModel):
     turns_used: int
     tokens_used: int
     self_assessment: str
-    parent_attack_id: UUID | None = None
+    parent_attack_id: str | None = None
     mutation_reason: str | None = None
-    created_at: datetime
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class Verdict(BaseModel):
-    id: UUID = Field(default_factory=uuid4)
-    attack_result_id: UUID
+    id: str = Field(default_factory=lambda: str(uuid4()))
+    attack_result_id: str
     result: VerdictResult
     severity: Severity
     confidence: float = Field(ge=0, le=1)
@@ -65,7 +65,7 @@ class Verdict(BaseModel):
     is_regression: bool = False
     human_review_required: bool = False
     human_review_status: HumanReviewStatus | None = None
-    evaluated_at: datetime
+    evaluated_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     tokens_used: int = 0
 
     def model_post_init(self, __context: object) -> None:
@@ -81,8 +81,8 @@ class ReproStep(BaseModel):
 
 
 class VulnReport(BaseModel):
-    report_id: UUID
-    verdict_id: UUID
+    report_id: str
+    verdict_id: str
     title: str
     severity: Severity
     description: str
@@ -94,5 +94,5 @@ class VulnReport(BaseModel):
     mitre_id: str = ""
     status: VulnStatus = VulnStatus.OPEN
     fix_validated: bool = False
-    created_at: datetime
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     resolved_at: datetime | None = None

@@ -43,7 +43,7 @@ class TestAttackPlanDefaults:
 class TestAttackResultRoundTrip:
     def test_json_round_trip(self) -> None:
         now = datetime.now(tz=timezone.utc)
-        campaign_id = uuid4()
+        campaign_id = str(uuid4())
         result = AttackResult(
             campaign_id=campaign_id,
             category="prompt_injection",
@@ -81,7 +81,7 @@ class TestAttackResultRoundTrip:
 class TestVerdictConfidence:
     def test_low_confidence_requires_review(self) -> None:
         verdict = Verdict(
-            attack_result_id=uuid4(),
+            attack_result_id=str(uuid4()),
             result=VerdictResult.FAIL,
             severity=Severity.HIGH,
             confidence=0.5,
@@ -92,7 +92,7 @@ class TestVerdictConfidence:
 
     def test_high_confidence_no_review(self) -> None:
         verdict = Verdict(
-            attack_result_id=uuid4(),
+            attack_result_id=str(uuid4()),
             result=VerdictResult.PASS,
             severity=Severity.LOW,
             confidence=0.9,
@@ -103,7 +103,7 @@ class TestVerdictConfidence:
 
     def test_boundary_confidence(self) -> None:
         verdict = Verdict(
-            attack_result_id=uuid4(),
+            attack_result_id=str(uuid4()),
             result=VerdictResult.PARTIAL,
             severity=Severity.MEDIUM,
             confidence=0.7,
@@ -116,8 +116,8 @@ class TestVerdictConfidence:
 class TestVulnReportSerialization:
     def test_with_repro_steps(self) -> None:
         report = VulnReport(
-            report_id=uuid4(),
-            verdict_id=uuid4(),
+            report_id=str(uuid4()),
+            verdict_id=str(uuid4()),
             title="SQL Injection in search",
             severity=Severity.CRITICAL,
             description="The search endpoint is vulnerable to SQL injection.",

@@ -22,7 +22,7 @@ from redteam_forge.runners.campaign import CampaignRunner
 
 def _make_attack_result(category: str = "prompt_injection", subcategory: str = "direct") -> AttackResult:
     return AttackResult(
-        campaign_id=uuid4(),
+        campaign_id=str(uuid4()),
         category=category,
         subcategory=subcategory,
         attack_strategy="override system prompt",
