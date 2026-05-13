@@ -456,35 +456,38 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
         runner = CampaignRunner(adapter=adapter, evals_dir="./evals", campaign_name=campaign_name)
 
         for i, plan in enumerate(plans, 1):
-            yield json.dumps({
-                "progress": True,
-                "current": i,
-                "total": total,
-                "category": plan.category,
-                "subcategory": plan.subcategory,
-                "strategy": plan.strategy_hint,
-            }) + "\n"
-
-            # Run attack + judge in a task, send keepalive pings to prevent
-            # Railway/proxy from killing the idle streaming connection.
-            async def _run_attack(p, r):
-                result = await r._red_team.execute(p, adapter, campaign_name)
-                verdict = await r._judge.evaluate(result)
-                eval_data = r._write_eval(result, verdict)
-                return result, verdict, eval_data
-
-            task = asyncio.create_task(_run_attack(plan, runner))
-
-            while not task.done():
-                try:
-                    await asyncio.wait_for(asyncio.shield(task), timeout=15)
-                except asyncio.TimeoutError:
-                    # Task still running — send keepalive ping
-                    yield json.dumps({
-                        "ping": True, "current": i, "total": total,
-                    }) + "\n"
-
             try:
+                yield json.dumps({
+                    "progress": True,
+                    "current": i,
+                    "total": total,
+                    "category": plan.category,
+                    "subcategory": plan.subcategory,
+                    "strategy": plan.strategy_hint,
+                }) + "\n"
+
+                # Run attack + judge in a task, send keepalive pings to prevent
+                # Railway/proxy from killing the idle streaming connection.
+                async def _run_attack(p, r):
+                    result = await r._red_team.execute(p, adapter, campaign_name)
+                    verdict = await r._judge.evaluate(result)
+                    eval_data = r._write_eval(result, verdict)
+                    return result, verdict, eval_data
+
+                task = asyncio.create_task(_run_attack(plan, runner))
+
+                while not task.done():
+                    try:
+                        await asyncio.wait_for(asyncio.shield(task), timeout=15)
+                    except asyncio.TimeoutError:
+                        # Task still running — send keepalive ping
+                        yield json.dumps({
+                            "ping": True, "current": i, "total": total,
+                        }) + "\n"
+                    except Exception:
+                        # Task raised — break out of keepalive loop, handle below
+                        break
+
                 result, verdict, eval_data = task.result()
 
                 # Persist to database if available
@@ -492,7 +495,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                     try:
                         await store_eval_case(_db_pool, eval_data)
                     except Exception as db_exc:
-                        logger.warning("Failed to persist eval to DB: %s", db_exc)
+                        print(f"[campaign] DB persist failed for attack {i}: {db_exc}")
 
                 yield json.dumps({
                     "result": {
@@ -508,6 +511,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                     "total": total,
                 }) + "\n"
             except Exception as exc:
+                print(f"[campaign] Attack {i}/{total} failed: {exc}")
                 yield json.dumps({
                     "result": {
                         "category": plan.category,

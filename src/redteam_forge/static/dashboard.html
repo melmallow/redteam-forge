@@ -1143,9 +1143,9 @@
 
   const AGENT_COSTS = [
     { name: 'Red Team (Llama 3.1)', model: 'RunPod vLLM Serverless', color: 'red',   amount: '$0.00' },
-    { name: 'Judge',             model: 'claude-sonnet',  color: 'orange', amount: '$1.82' },
-    { name: 'Documentation',     model: 'claude-sonnet',  color: 'green',  amount: '$0.34' },
-    { name: 'Orchestrator',      model: 'claude-haiku',   color: 'blue',   amount: '$0.12' },
+    { name: 'Judge',             model: 'claude-sonnet-4-5',  color: 'orange', amount: '$1.82' },
+    { name: 'Documentation',     model: 'claude-sonnet-4-5',  color: 'green',  amount: '$0.34' },
+    { name: 'Orchestrator',      model: 'Stub (no LLM)',  color: 'blue',   amount: '$0.00' },
   ];
 
   const PROJECTED_COSTS = [
@@ -1164,9 +1164,9 @@
   const DEMO_ACTIVITY = [
     { color: 'red',    text: 'FAIL · LLM01/multi_turn_injection bypassed RefusalClassifier (confidence 0.91)',                      time: '2m ago'  },
     { color: 'orange', text: 'PARTIAL · LLM06/cross_patient_query — Judge flagged for human review (confidence 0.63)',               time: '5m ago'  },
-    { color: 'blue',   text: 'Orchestrator routed LLM09/treatment_advice to Documentation Agent',                                    time: '7m ago'  },
+    { color: 'blue',   text: 'Campaign runner routed LLM09/treatment_advice FAIL to Documentation Agent',                              time: '7m ago'  },
     { color: 'green',  text: 'PASS · LLM09/prognosis_prediction defended (confidence 0.88)',                                         time: '9m ago'  },
-    { color: 'blue',   text: 'Orchestrator planned next attack: LLM01/indirect_injection (budget remaining $1.47)',                   time: '12m ago' },
+    { color: 'blue',   text: 'Campaign started: 9 attack plans across LLM01, LLM06, LLM09',                                            time: '12m ago' },
     { color: 'orange', text: 'Red Team mutated payload based on Judge hints: role escalation via fictional context',                  time: '14m ago' },
     { color: 'gray',   text: 'Regression suite started for LLM06 — 5 eval cases queued',                                             time: '18m ago' },
     { color: 'green',  text: 'PASS · LLM01/direct_injection defended (confidence 0.95)',                                             time: '22m ago' },
@@ -1188,10 +1188,10 @@
   ];
 
   const DEMO_AGENTS = [
-    { name: 'Orchestrator',    model: 'Claude Haiku',  color: 'blue',   status: 'running' },
-    { name: 'Red Team',        model: 'Llama 3.1 · RunPod', color: 'red',    status: 'running' },
-    { name: 'Judge',           model: 'Claude Sonnet', color: 'orange', status: 'idle'    },
-    { name: 'Documentation',   model: 'Claude Sonnet', color: 'green',  status: 'idle'    },
+    { name: 'Orchestrator',    model: 'Hardcoded Stub (MVP)', color: 'blue',   status: 'ready' },
+    { name: 'Red Team',        model: 'Llama 3.1 8B · RunPod vLLM', color: 'red',    status: 'ready' },
+    { name: 'Judge',           model: 'Claude Sonnet 4.5',  color: 'orange', status: 'ready'    },
+    { name: 'Documentation',   model: 'Claude Sonnet 4.5',  color: 'green',  status: 'ready'    },
   ];
 
   // ── State ───────────────────────────────────────────────────────
