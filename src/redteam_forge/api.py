@@ -42,14 +42,17 @@ _db_pool = None
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _db_pool
-    if os.getenv("DATABASE_URL"):
+    db_url = os.getenv("DATABASE_URL", "")
+    if db_url:
         try:
             _db_pool = await get_pool()
             await ensure_eval_table(_db_pool)
-            logger.info("Database connected and eval_cases table ready")
+            print(f"[redteam-forge] Database connected (host: {db_url.split('@')[1].split('/')[0] if '@' in db_url else '?'})")
         except Exception as exc:
-            logger.warning("Database not available, running without persistence: %s", exc)
+            print(f"[redteam-forge] Database connection FAILED: {exc}")
             _db_pool = None
+    else:
+        print("[redteam-forge] DATABASE_URL not set — running without persistence")
     yield
     if _db_pool:
         await _db_pool.close()
@@ -67,6 +70,7 @@ if _STATIC.exists():
 class HealthResponse(BaseModel):
     status: str
     version: str
+    database: str = "disconnected"
 
 
 class EvalSummary(BaseModel):
@@ -127,7 +131,11 @@ def dashboard() -> FileResponse:
 
 @app.get("/health", response_model=HealthResponse)
 def health() -> HealthResponse:
-    return HealthResponse(status="ok", version="0.1.0")
+    return HealthResponse(
+        status="ok",
+        version="0.1.0",
+        database="connected" if _db_pool else "disconnected",
+    )
 
 
 def _parse_eval_data(data: dict, fallback_id: str = "") -> EvalCase:
