@@ -46,6 +46,18 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
                 doc_started_at     TIMESTAMPTZ
             )
         """)
+        # Add pipeline columns to existing eval_cases tables (idempotent)
+        for col in [
+            "status TEXT NOT NULL DEFAULT 'complete'",
+            "attack_started_at TIMESTAMPTZ",
+            "judge_started_at TIMESTAMPTZ",
+            "doc_started_at TIMESTAMPTZ",
+        ]:
+            col_name = col.split()[0]
+            await conn.execute(f"""
+                ALTER TABLE eval_cases ADD COLUMN IF NOT EXISTS {col}
+            """)
+
         await conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_eval_cases_category ON eval_cases(category)
         """)
