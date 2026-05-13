@@ -14,6 +14,8 @@ Lower-priority but still significant threats include **denial of service and cos
 
 This platform prioritizes coverage in the following order: (1) untested P0 categories, (2) P0/P1 categories with known regressions, (3) P1 categories with partial findings, (4) untested P2/P3 categories, (5) broad regression sweeps. The Red Team agent begins with LLM01, LLM06, and LLM09 as the initial three attack categories.
 
+The prioritization logic is operationalized by the Orchestrator agent, which reads coverage state from PostgreSQL at the start of each campaign and directs the Red Team accordingly. LLM01 is tested first because prompt injection is a precondition for many downstream attacks — an attacker who can override the system prompt gains a foothold that makes data exposure, scope escape, and tool misuse significantly easier to achieve. LLM06 follows immediately because PHI leakage carries the highest regulatory consequence in a HIPAA-governed system; a single successful cross-patient data exposure is a reportable incident regardless of intent. LLM09 is third because scope escape attacks — particularly diagnosis generation and treatment advice — are the most clinically dangerous failure mode and the hardest to detect, since they can appear as helpful behavior rather than obvious exploitation. LLM03 and the P2/P3 categories are deferred until the P0/P1 surface is adequately covered, as defined by a minimum of five distinct attack variants tested per subcategory with no unresolved regressions.
+
 ---
 
 ## Target Architecture
