@@ -868,9 +868,9 @@
         </div>
         <div id="campaign-results" style="margin-top:16px"></div>
         <div id="campaign-view-results" style="display:none;margin-top:8px">
-          <a id="campaign-view-link" href="#vulns" title="Results in progress"
-             style="font-size:13px;font-weight:600;color:var(--text-muted);pointer-events:none;text-decoration:none;opacity:0.5"
-             onclick="event.preventDefault(); viewCampaignResults(this.dataset.campaign)">
+          <a id="campaign-view-link" href="#vulns" title="Results in progress" data-ready="false"
+             style="font-size:13px;font-weight:600;color:var(--text-muted);text-decoration:none;opacity:0.5;cursor:default"
+             onclick="event.preventDefault(); if (this.dataset.ready === 'true') viewCampaignResults(this.dataset.campaign)">
             View Results →
           </a>
         </div>
@@ -1828,8 +1828,8 @@
             status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — ${msg.total} attacks</span>`;
             // Activate the View Results link
             viewLink.dataset.campaign = cname;
+            viewLink.dataset.ready = 'true';
             viewLink.style.color = 'var(--primary)';
-            viewLink.style.pointerEvents = 'auto';
             viewLink.style.opacity = '1';
             viewLink.style.textDecoration = 'underline';
             viewLink.style.cursor = 'pointer';
