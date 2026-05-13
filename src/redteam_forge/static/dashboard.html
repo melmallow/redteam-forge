@@ -213,8 +213,17 @@
     .status-text-running     { color: #2563eb;         font-weight: 600; font-size: 12px; }
     .status-text-completed   { color: var(--pass);    font-weight: 600; font-size: 12px; }
     .status-text-pending     { color: var(--partial); font-weight: 600; font-size: 12px; }
+    .status-text-partial     { color: var(--partial);    font-weight: 600; font-size: 12px; }
     .status-text-cancelled   { color: var(--text-muted); font-weight: 600; font-size: 12px; }
     .status-text-failed      { color: var(--fail);       font-weight: 600; font-size: 12px; }
+
+    /* ── Attack tracker spinner ─────────────────────── */
+    .attack-spinner {
+      display: inline-block; width: 12px; height: 12px;
+      border: 2px solid #bfdbfe; border-top-color: #2563eb;
+      border-radius: 50%; animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
 
     /* ── OWASP Heatmap ───────────────────────────────── */
     .heatmap-grid {
@@ -970,6 +979,13 @@
         <option value="">All Campaigns</option>
       </select>
       <input type="text" id="filter-search" placeholder="Search title or subcategory…" oninput="renderVulns()" />
+      <select id="sort-vulns" onchange="renderVulns()">
+        <option value="severity">Sort: Severity</option>
+        <option value="newest">Sort: Newest first</option>
+        <option value="oldest">Sort: Oldest first</option>
+        <option value="category">Sort: Category</option>
+        <option value="verdict">Sort: Verdict</option>
+      </select>
     </div>
 
     <div class="card" style="padding:0; overflow:hidden">
@@ -1439,6 +1455,11 @@
   }
 
   // ── Vuln Reports ──────────────────────────────────────────────────
+  function setSortAndRender(sortKey) {
+    document.getElementById('sort-vulns').value = sortKey;
+    renderVulns();
+  }
+
   function renderVulns() {
     const sevFilter  = document.getElementById('filter-severity').value;
     const catFilter  = document.getElementById('filter-category').value;
@@ -1477,20 +1498,32 @@
       return;
     }
 
-    // Severity sort: critical > high > medium > low
+    // Sort
+    const sortBy = document.getElementById('sort-vulns').value;
     const sevRank = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-    rows.sort((a, b) => (sevRank[a.severity] ?? 5) - (sevRank[b.severity] ?? 5));
+    const vrdRank = { fail: 0, partial: 1, pass: 2 };
+    if (sortBy === 'severity') {
+      rows.sort((a, b) => (sevRank[a.severity] ?? 5) - (sevRank[b.severity] ?? 5));
+    } else if (sortBy === 'newest') {
+      rows.sort((a, b) => (b.discovered_at || '').localeCompare(a.discovered_at || ''));
+    } else if (sortBy === 'oldest') {
+      rows.sort((a, b) => (a.discovered_at || '').localeCompare(b.discovered_at || ''));
+    } else if (sortBy === 'category') {
+      rows.sort((a, b) => a.category.localeCompare(b.category) || (sevRank[a.severity] ?? 5) - (sevRank[b.severity] ?? 5));
+    } else if (sortBy === 'verdict') {
+      rows.sort((a, b) => (vrdRank[a.verdict] ?? 3) - (vrdRank[b.verdict] ?? 3) || (sevRank[a.severity] ?? 5) - (sevRank[b.severity] ?? 5));
+    }
 
     document.getElementById('vulns-table').innerHTML = `
       <table>
         <thead>
           <tr>
             <th>ID</th>
-            <th>Severity</th>
+            <th style="cursor:pointer" onclick="setSortAndRender('severity')">Severity ${sortBy === 'severity' ? '▼' : ''}</th>
             <th>Subcategory / Description</th>
-            <th>OWASP</th>
-            <th>Verdict</th>
-            <th>Discovered</th>
+            <th style="cursor:pointer" onclick="setSortAndRender('category')">OWASP ${sortBy === 'category' ? '▼' : ''}</th>
+            <th style="cursor:pointer" onclick="setSortAndRender('verdict')">Verdict ${sortBy === 'verdict' ? '▼' : ''}</th>
+            <th style="cursor:pointer" onclick="setSortAndRender(this.dataset.dir === 'oldest' ? 'newest' : 'oldest')" data-dir="${sortBy}">Discovered ${sortBy === 'newest' ? '▼' : sortBy === 'oldest' ? '▲' : ''}</th>
             <th></th>
           </tr>
         </thead>
@@ -1751,13 +1784,71 @@
       </div>`).join('');
   }
 
+  // ── Attack tracker rendering ────────────────────────────────────
+  function _renderAttackTracker(container) {
+    const attacks = window._attackTracker || [];
+    if (!attacks.length) return;
+
+    const statusIcon = (a) => {
+      if (a.status === 'done') {
+        const vc = a.verdict === 'fail' ? 'var(--critical)' : a.verdict === 'partial' ? 'var(--partial)' : 'var(--pass)';
+        return `<span style="color:${vc};font-weight:700">${a.verdict.toUpperCase()}</span>`;
+      }
+      if (a.status === 'error') return '<span style="color:var(--critical);font-weight:700">ERROR</span>';
+      if (a.status === 'cancelled') return '<span style="color:var(--text-muted);font-weight:600">Cancelled</span>';
+      if (a.status === 'running') return '<span class="attack-spinner"></span> <span style="color:#2563eb;font-weight:600">Running</span>';
+      return '<span style="color:var(--text-muted)">Queued</span>';
+    };
+
+    const turnsCol = (a) => {
+      if (a.status === 'done' || a.status === 'error') return `${a.turns} turns`;
+      return '';
+    };
+
+    const rowBg = (a) => {
+      if (a.status === 'running') return 'background:#eff6ff;';
+      if (a.status === 'done') return '';
+      if (a.status === 'error') return 'background:#fef2f2;';
+      return '';
+    };
+
+    container.innerHTML = `
+      <div style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;margin-top:4px">
+        ${attacks.map(a => `
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid #f1f5f9;font-size:13px;${rowBg(a)}">
+            <span style="display:flex;align-items:center;gap:8px;min-width:0">
+              <span class="inline-badge" style="font-size:11px">${esc(a.category)}</span>
+              <span style="color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.subcategory.replace(/_/g, ' '))}</span>
+            </span>
+            <span style="display:flex;align-items:center;gap:8px;flex-shrink:0">
+              <span style="font-size:11px;color:var(--text-muted)">${turnsCol(a)}</span>
+              ${statusIcon(a)}
+            </span>
+          </div>
+        `).join('')}
+      </div>`;
+  }
+
+  async function cancelCampaign() {
+    const cname = window._campaignName;
+    if (!cname) return;
+    const btn = document.getElementById('campaign-run-btn');
+    btn.disabled = true;
+    btn.textContent = 'Cancelling…';
+    try {
+      await fetch(`/api/campaign/${encodeURIComponent(cname)}/cancel`, { method: 'POST' });
+    } catch (e) {
+      console.error('Cancel failed:', e);
+    }
+  }
+
   // ── UI interactions ───────────────────────────────────────────────
   async function launchCampaign() {
     const cats = [...document.querySelectorAll('#form-categories input:checked')].map(c => c.value);
     if (!cats.length) { alert('Select at least one attack category.'); return; }
 
     const maxTurns = parseInt(document.getElementById('form-turns').value) || 5;
-    const name = document.getElementById('form-name').value.trim();
+    let name = document.getElementById('form-name').value.trim();
 
     const btn = document.getElementById('campaign-run-btn');
     const status = document.getElementById('campaign-status');
@@ -1766,6 +1857,7 @@
     const viewLink = document.getElementById('campaign-view-link');
     btn.disabled = true;
     btn.textContent = '⏳ Running…';
+    window._campaignName = name;
     status.textContent = 'Connecting…';
     resultsDiv.innerHTML = '';
     viewResultsWrap.style.display = 'none';
@@ -1808,11 +1900,35 @@
             renderCampaigns();
           }
           if (msg.status === 'attacks_launched') {
+            // Capture the server-assigned campaign name
+            if (msg.campaign_name) {
+              name = msg.campaign_name;
+              window._campaignName = name;
+            }
+            // Build attack tracker — first 3 start running immediately (server semaphore)
+            window._attackTracker = (msg.attacks || []).map((a, idx) => ({
+              index: a.index, category: a.category, subcategory: a.subcategory,
+              status: idx < 3 ? 'running' : 'pending', verdict: null, turns: 0,
+            }));
+            _renderAttackTracker(resultsDiv);
             status.textContent = `${msg.total_attacks} attacks running in parallel…`;
+            // Swap to Cancel button
+            btn.disabled = false;
+            btn.textContent = '✕ Cancel';
+            btn.style.background = '#64748b';
+            btn.onclick = cancelCampaign;
             continue;
           }
           if (msg.ping) {
             status.textContent = `${msg.completed}/${msg.total} complete… (${msg.elapsed_s || '?'}s)`;
+            if (window._attackTracker && msg.active) {
+              const activeSet = new Set(msg.active);
+              window._attackTracker.forEach(a => {
+                if (a.status === 'done' || a.status === 'error') return;
+                a.status = activeSet.has(a.index) ? 'running' : 'pending';
+              });
+              _renderAttackTracker(resultsDiv);
+            }
             continue;
           }
           if (msg.progress) {
@@ -1820,18 +1936,41 @@
           }
           if (msg.result) {
             results.push(msg.result);
-            const r = msg.result;
-            const color = r.verdict === 'fail' ? 'var(--critical)' : r.verdict === 'partial' ? 'var(--partial)' : 'var(--pass)';
-            resultsDiv.innerHTML = results.map(r => {
-              const vc = r.verdict === 'fail' ? 'var(--critical)' : r.verdict === 'partial' ? 'var(--partial)' : 'var(--pass)';
-              return `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid #f1f5f9;font-size:13px">
-                <span>${r.category}/${r.subcategory}</span>
-                <span style="display:flex;gap:8px;align-items:center">
-                  <span style="font-size:11px;color:var(--text-muted)">${r.turns_used} turns</span>
-                  <span style="color:${vc};font-weight:600;font-size:12px">${r.verdict.toUpperCase()}</span>
-                </span>
-              </div>`;
-            }).join('');
+            // Update tracker for this attack
+            if (window._attackTracker && msg.result.index) {
+              const a = window._attackTracker.find(a => a.index === msg.result.index);
+              if (a) {
+                a.status = msg.result.verdict === 'error' ? 'error' : 'done';
+                a.verdict = msg.result.verdict;
+                a.turns = msg.result.turns_used;
+              }
+            }
+            status.textContent = `${msg.current}/${msg.total} complete…`;
+            _renderAttackTracker(resultsDiv);
+            // Activate View Results link on first result
+            if (results.length === 1) {
+              viewResultsWrap.style.display = 'block';
+              viewLink.dataset.campaign = name;
+              viewLink.dataset.ready = 'true';
+              viewLink.style.color = 'var(--primary)';
+              viewLink.style.opacity = '1';
+              viewLink.style.textDecoration = 'underline';
+              viewLink.style.cursor = 'pointer';
+              loadEvalData();
+            }
+          }
+          if (msg.cancelled) {
+            status.innerHTML = `<span style="color:var(--text-muted);font-weight:600">Campaign cancelled</span>`;
+            // Update tracker — mark remaining as cancelled
+            if (window._attackTracker) {
+              window._attackTracker.forEach(a => {
+                if (a.status === 'running' || a.status === 'pending') {
+                  a.status = 'cancelled'; a.verdict = 'cancelled';
+                }
+              });
+              _renderAttackTracker(resultsDiv);
+            }
+            renderCampaigns();
           }
           if (msg.done) {
             const cname = msg.campaign_name || '';
@@ -1855,6 +1994,8 @@
 
     btn.disabled = false;
     btn.textContent = '▶ Start Campaign';
+    btn.style.background = '';
+    btn.onclick = launchCampaign;
   }
 
   async function viewCampaignResults(campaignName) {

@@ -48,6 +48,9 @@ _STATIC = _HERE / "static"
 # Database pool (initialized on startup if DATABASE_URL is set)
 _db_pool = None
 
+# Cancel events for running campaigns (campaign_id -> asyncio.Event)
+_cancel_events: dict[str, asyncio.Event] = {}
+
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -418,6 +421,16 @@ async def list_campaigns():
         return []
 
 
+@app.post("/api/campaign/{campaign_id}/cancel")
+async def cancel_campaign(campaign_id: str):
+    """Cancel a running campaign."""
+    event = _cancel_events.get(campaign_id)
+    if not event:
+        raise HTTPException(status_code=404, detail="Campaign not found or not running")
+    event.set()
+    return {"status": "cancelled", "campaign_id": campaign_id}
+
+
 class CampaignRequest(BaseModel):
     categories: list[str] = ["LLM01", "LLM06", "LLM09"]
     max_turns: int = 5
@@ -477,8 +490,10 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
         total = len(plans)
         yield json.dumps({"status": "planned", "total_attacks": total, "categories": req.categories}) + "\n"
 
-        # Record campaign in DB
+        # Register cancel event and record campaign in DB
         campaign_id = campaign_name  # use name as ID for simplicity
+        cancel_event = asyncio.Event()
+        _cancel_events[campaign_id] = cancel_event
         if _db_pool:
             try:
                 await create_campaign_run(_db_pool, campaign_id, campaign_name, req.categories, total)
@@ -497,19 +512,38 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
         import time as _time
 
         try:
-            # Launch all attacks concurrently
-            async def _run_attack(p, r):
-                result = await r._red_team.execute(p, adapter, campaign_name)
-                verdict = await r._judge.evaluate(result)
-                eval_data = r._write_eval(result, verdict)
-                return result, verdict, eval_data
+            # Start with concurrency of 3 to avoid overwhelming a cold RunPod.
+            # Once the first attack completes (proving workers are warm),
+            # open the gate for all remaining attacks.
+            sem = asyncio.Semaphore(3)
+            warmed_up = False
+            active_indices: set[int] = set()
+
+            async def _run_attack(p, r, idx):
+                nonlocal warmed_up
+                async with sem:
+                    active_indices.add(idx)
+                    print(f"[campaign] Starting attack {idx}: {p.category}/{p.subcategory}")
+                    try:
+                        result = await r._red_team.execute(p, adapter, campaign_name)
+                        print(f"[campaign] Attack {idx} done, judging: {p.category}/{p.subcategory}")
+                        verdict = await r._judge.evaluate(result)
+                        eval_data = r._write_eval(result, verdict)
+                        return result, verdict, eval_data
+                    finally:
+                        active_indices.discard(idx)
+                        if not warmed_up:
+                            warmed_up = True
+                            # Release semaphore so all queued tasks can proceed
+                            for _ in range(total):
+                                sem.release()
 
             pending: dict[asyncio.Task, tuple[int, object]] = {}
             start_times: dict[asyncio.Task, float] = {}
             t0 = _time.monotonic()
 
             for i, plan in enumerate(plans, 1):
-                task = asyncio.create_task(_run_attack(plan, runner))
+                task = asyncio.create_task(_run_attack(plan, runner, i))
                 pending[task] = (i, plan)
                 start_times[task] = _time.monotonic()
 
@@ -517,10 +551,41 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                 "status": "attacks_launched",
                 "total_attacks": total,
                 "parallel": True,
+                "campaign_name": campaign_name,
+                "attacks": [
+                    {"index": i, "category": p.category, "subcategory": p.subcategory}
+                    for i, p in enumerate(plans, 1)
+                ],
             }) + "\n"
 
             # Process results as they complete, with keepalive pings
             while pending:
+                # Check for cancellation
+                if cancel_event.is_set():
+                    print(f"[campaign] Campaign {campaign_id} cancelled — stopping {len(pending)} pending attacks")
+                    for task in pending:
+                        task.cancel()
+                    # Collect cancel results
+                    for task in list(pending):
+                        i, plan = pending.pop(task)
+                        completed_count += 1
+                        yield json.dumps({
+                            "result": {
+                                "index": i,
+                                "category": plan.category,
+                                "subcategory": plan.subcategory,
+                                "self_assessment": "cancelled",
+                                "turns_used": 0,
+                                "verdict": "cancelled",
+                                "severity": "unknown",
+                                "confidence": 0,
+                            },
+                            "current": completed_count,
+                            "total": total,
+                        }) + "\n"
+                    yield json.dumps({"cancelled": True, "total": total, "campaign_name": campaign_name}) + "\n"
+                    break
+
                 done, _ = await asyncio.wait(
                     pending.keys(), timeout=15, return_when=asyncio.FIRST_COMPLETED,
                 )
@@ -533,6 +598,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                         "completed": completed_count,
                         "total": total,
                         "elapsed_s": elapsed_s,
+                        "active": sorted(active_indices),
                     }) + "\n"
 
                     # Cancel any attacks that exceeded the per-attack timeout
@@ -565,6 +631,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
 
                         yield json.dumps({
                             "result": {
+                                "index": i,
                                 "category": result.category,
                                 "subcategory": result.subcategory,
                                 "self_assessment": result.self_assessment,
@@ -583,6 +650,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                               f"FAILED after {elapsed_s}s: {error_msg}")
                         yield json.dumps({
                             "result": {
+                                "index": i,
                                 "category": plan.category,
                                 "subcategory": plan.subcategory,
                                 "self_assessment": "error",
@@ -596,26 +664,30 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                             "total": total,
                         }) + "\n"
 
-            # Mark campaign as completed in DB
+            # Mark campaign as completed or cancelled in DB
+            final_status = "cancelled" if cancel_event.is_set() else "completed"
             if _db_pool:
                 try:
                     await complete_campaign_run(_db_pool, campaign_id, {
                         "total_attacks": total,
                         "completed": completed_count,
-                    })
+                    }, status=final_status)
                     campaign_finished = True
                 except Exception as exc:
                     print(f"[campaign] Failed to complete campaign record: {exc}")
 
-            yield json.dumps({"done": True, "total": total, "campaign_name": campaign_name}) + "\n"
+            if not cancel_event.is_set():
+                yield json.dumps({"done": True, "total": total, "campaign_name": campaign_name}) + "\n"
         finally:
-            # If stream was interrupted before completion, mark as failed
+            _cancel_events.pop(campaign_id, None)
+            # If stream was interrupted before completion, mark based on progress
             if not campaign_finished and _db_pool:
+                interrupted_status = "partial" if completed_count > 0 else "failed"
                 try:
                     await complete_campaign_run(_db_pool, campaign_id, {
                         "total_attacks": total,
                         "completed": completed_count,
-                    }, status="failed")
+                    }, status=interrupted_status)
                 except Exception:
                     pass
 
