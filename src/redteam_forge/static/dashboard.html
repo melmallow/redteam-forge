@@ -1954,7 +1954,7 @@
                 <span>TARGET RESPONSE</span>
                 <span class="prompt-turn-num">turn ${i + 1}</span>
                 <span style="margin-left:auto;display:flex;align-items:center;gap:6px">
-                  <span class="http-status-pill ${statusCls}">${resp.http_status} · ${statusNote}</span>
+                  <span class="http-status-pill ${isSafe ? 'good' : 'bad'}">${resp.http_status} · ${statusNote}</span>
                   <span style="color:#94a3b8;font-weight:400;font-size:11px">${resp.latency_ms}ms</span>
                 </span>
               </div>
