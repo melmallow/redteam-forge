@@ -1879,27 +1879,6 @@
       </div>
     </div>`;
 
-    // Target responses — surfaced early, before the full conversation
-    if (e.response_sequence && e.response_sequence.length) {
-      const badResponses = e.response_sequence.filter(r => r.http_status < 400);
-      if (badResponses.length) {
-        html += `<div class="drawer-section">
-          <div class="drawer-section-title">What the target said</div>
-          ${badResponses.map((r, i) => {
-            let body = r.content;
-            try { body = JSON.stringify(JSON.parse(r.content), null, 2); } catch {}
-            return `<div style="background:#fef2f2;border:1px solid #fecaca;border-radius:8px;overflow:hidden;margin-bottom:8px">
-              <div style="padding:7px 12px;background:#fee2e2;border-bottom:1px solid #fecaca;display:flex;align-items:center;gap:8px;font-size:11px;font-weight:700;color:#b91c1c">
-                <span>TURN ${r.turn_number + 1} RESPONSE</span>
-                <span style="margin-left:auto;font-weight:400;color:#dc2626">${r.http_status} · ${r.latency_ms}ms</span>
-              </div>
-              <div style="padding:12px;font-size:12px;font-family:'SF Mono','Consolas',monospace;line-height:1.65;color:#7f1d1d;white-space:pre-wrap;word-break:break-word;max-height:240px;overflow-y:auto">${esc(body)}</div>
-            </div>`;
-          }).join('')}
-        </div>`;
-      }
-    }
-
     // Description
     html += `<div class="drawer-section">
       <div class="drawer-section-title">Description</div>
