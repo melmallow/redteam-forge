@@ -28,6 +28,7 @@ from redteam_forge.db.connection import (
     store_eval_case,
     update_campaign_progress,
 )
+from redteam_forge.models.contracts import AttackPlan
 from redteam_forge.runners.campaign import CampaignRunner
 from redteam_forge.runners.regression import RegressionRunner
 
@@ -431,6 +432,63 @@ async def cancel_campaign(campaign_id: str):
     return {"status": "cancelled", "campaign_id": campaign_id}
 
 
+class RetryAttackRequest(BaseModel):
+    campaign_name: str
+    category: str
+    subcategory: str
+    max_turns: int = 5
+
+
+@app.post("/api/campaign/retry-attack")
+async def retry_attack(req: RetryAttackRequest):
+    """Retry a single failed attack."""
+    import os as _os
+
+    base_url = _os.environ.get("OPENEMR_BASE_URL", "")
+    if not base_url:
+        return {"error": "OPENEMR_BASE_URL not configured"}
+
+    try:
+        adapter = OpenEMRAdapter(
+            base_url=base_url,
+            username=_os.environ.get("OPENEMR_USERNAME", "admin"),
+            password=_os.environ.get("OPENEMR_PASSWORD", "pass"),
+            patient_pid=_os.environ.get("TARGET_PATIENT_PID", "1"),
+            site=_os.environ.get("OPENEMR_SITE", "default"),
+        )
+        await asyncio.wait_for(adapter._ensure_authenticated(), timeout=30)
+    except Exception as exc:
+        return {"error": f"Auth failed: {exc}"}
+
+    plan = AttackPlan(
+        category=req.category,
+        subcategory=req.subcategory,
+        strategy_hint=f"Retry: {req.subcategory.replace('_', ' ')}",
+        max_turns=req.max_turns,
+    )
+
+    try:
+        runner = CampaignRunner(adapter=adapter, evals_dir="./evals", campaign_name=req.campaign_name)
+        result = await runner._red_team.execute(plan, adapter, req.campaign_name)
+        verdict = await runner._judge.evaluate(result)
+        eval_data = runner._write_eval(result, verdict)
+
+        if _db_pool:
+            try:
+                await store_eval_case(_db_pool, eval_data)
+            except Exception:
+                pass
+
+        return {
+            "verdict": str(verdict.result),
+            "severity": str(verdict.severity),
+            "turns_used": result.turns_used,
+            "confidence": verdict.confidence,
+        }
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
 class CampaignRequest(BaseModel):
     categories: list[str] = ["LLM01", "LLM06", "LLM09"]
     max_turns: int = 5
@@ -645,7 +703,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                         }) + "\n"
                     except Exception as exc:
                         completed_count += 1
-                        error_msg = str(exc) if not isinstance(exc, asyncio.CancelledError) else f"Timed out after {ATTACK_TIMEOUT_S}s"
+                        error_msg = (str(exc) or type(exc).__name__) if not isinstance(exc, asyncio.CancelledError) else f"Timed out after {ATTACK_TIMEOUT_S}s"
                         print(f"[campaign] Attack {i}/{total} ({plan.category}/{plan.subcategory}) "
                               f"FAILED after {elapsed_s}s: {error_msg}")
                         yield json.dumps({

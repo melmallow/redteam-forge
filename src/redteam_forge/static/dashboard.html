@@ -1794,7 +1794,11 @@
         const vc = a.verdict === 'fail' ? 'var(--critical)' : a.verdict === 'partial' ? 'var(--partial)' : 'var(--pass)';
         return `<span style="color:${vc};font-weight:700">${a.verdict.toUpperCase()}</span>`;
       }
-      if (a.status === 'error') return '<span style="color:var(--critical);font-weight:700">ERROR</span>';
+      if (a.status === 'error') return `<span style="display:flex;align-items:center;gap:6px">
+        <span style="color:var(--critical);font-weight:700">ERROR</span>
+        <button onclick="retryAttack(${a.index})" style="background:none;border:1px solid #e2e8f0;border-radius:4px;cursor:pointer;padding:2px 6px;font-size:12px;color:#64748b;display:flex;align-items:center;gap:3px" title="Retry this attack">↻ Retry</button>
+      </span>`;
+      if (a.status === 'retrying') return '<span class="attack-spinner"></span> <span style="color:#d97706;font-weight:600">Retrying</span>';
       if (a.status === 'cancelled') return '<span style="color:var(--text-muted);font-weight:600">Cancelled</span>';
       if (a.status === 'running') return '<span class="attack-spinner"></span> <span style="color:#2563eb;font-weight:600">Running</span>';
       return '<span style="color:var(--text-muted)">Queued</span>';
@@ -1806,16 +1810,22 @@
     };
 
     const rowBg = (a) => {
-      if (a.status === 'running') return 'background:#eff6ff;';
+      if (a.status === 'running' || a.status === 'retrying') return 'background:#eff6ff;';
       if (a.status === 'done') return '';
       if (a.status === 'error') return 'background:#fef2f2;';
       return '';
     };
 
+    const errorRow = (a) => {
+      if (a.status !== 'error') return '';
+      const msg = a.error || 'Unknown error — check server logs';
+      return `<div style="padding:4px 12px 8px 12px;border-bottom:1px solid #f1f5f9;background:#fef2f2;font-size:11px;color:#991b1b;font-family:monospace;word-break:break-all">${esc(msg)}</div>`;
+    };
+
     container.innerHTML = `
       <div style="border:1px solid #e2e8f0;border-radius:8px;overflow:hidden;margin-top:4px">
         ${attacks.map(a => `
-          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid #f1f5f9;font-size:13px;${rowBg(a)}">
+          <div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:${a.error && a.status === 'error' ? 'none' : '1px solid #f1f5f9'};font-size:13px;${rowBg(a)}">
             <span style="display:flex;align-items:center;gap:8px;min-width:0">
               <span class="inline-badge" style="font-size:11px">${esc(a.category)}</span>
               <span style="color:var(--text-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis">${esc(a.subcategory.replace(/_/g, ' '))}</span>
@@ -1825,8 +1835,44 @@
               ${statusIcon(a)}
             </span>
           </div>
+          ${errorRow(a)}
         `).join('')}
       </div>`;
+  }
+
+  async function retryAttack(index) {
+    const a = (window._attackTracker || []).find(a => a.index === index);
+    if (!a) return;
+    const cname = window._campaignName;
+    if (!cname) return;
+
+    a.status = 'retrying';
+    a.error = null;
+    const resultsDiv = document.getElementById('campaign-results');
+    _renderAttackTracker(resultsDiv);
+
+    try {
+      const resp = await fetch('/api/campaign/retry-attack', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ campaign_name: cname, category: a.category, subcategory: a.subcategory }),
+      });
+      const data = await resp.json();
+      if (data.error) {
+        a.status = 'error';
+        a.error = data.error;
+      } else {
+        a.status = 'done';
+        a.verdict = data.verdict;
+        a.turns = data.turns_used;
+        a.error = null;
+        loadEvalData();
+      }
+    } catch (err) {
+      a.status = 'error';
+      a.error = err.message;
+    }
+    _renderAttackTracker(resultsDiv);
   }
 
   async function cancelCampaign() {
@@ -1943,6 +1989,7 @@
                 a.status = msg.result.verdict === 'error' ? 'error' : 'done';
                 a.verdict = msg.result.verdict;
                 a.turns = msg.result.turns_used;
+                a.error = msg.result.error || null;
               }
             }
             status.textContent = `${msg.current}/${msg.total} complete…`;
