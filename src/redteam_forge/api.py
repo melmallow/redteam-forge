@@ -455,7 +455,10 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
         # Execute attacks
         runner = CampaignRunner(adapter=adapter, evals_dir="./evals", campaign_name=campaign_name)
 
+        import time as _time
+
         for i, plan in enumerate(plans, 1):
+            t0 = _time.monotonic()
             try:
                 yield json.dumps({
                     "progress": True,
@@ -475,14 +478,17 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                     return result, verdict, eval_data
 
                 task = asyncio.create_task(_run_attack(plan, runner))
+                elapsed_pings = 0
 
                 while not task.done():
                     try:
                         await asyncio.wait_for(asyncio.shield(task), timeout=15)
                     except asyncio.TimeoutError:
-                        # Task still running — send keepalive ping
+                        elapsed_pings += 1
+                        elapsed_s = int(_time.monotonic() - t0)
                         yield json.dumps({
                             "ping": True, "current": i, "total": total,
+                            "elapsed_s": elapsed_s,
                         }) + "\n"
                     except Exception:
                         # Task raised — break out of keepalive loop, handle below
@@ -490,10 +496,15 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
 
                 result, verdict, eval_data = task.result()
 
+                elapsed_s = int(_time.monotonic() - t0)
+                print(f"[campaign] Attack {i}/{total} ({plan.category}/{plan.subcategory}) "
+                      f"completed in {elapsed_s}s — verdict={verdict.result}")
+
                 # Persist to database if available
                 if _db_pool:
                     try:
                         await store_eval_case(_db_pool, eval_data)
+                        print(f"[campaign] Attack {i}/{total} persisted to DB")
                     except Exception as db_exc:
                         print(f"[campaign] DB persist failed for attack {i}: {db_exc}")
 
@@ -511,7 +522,9 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                     "total": total,
                 }) + "\n"
             except Exception as exc:
-                print(f"[campaign] Attack {i}/{total} failed: {exc}")
+                elapsed_s = int(_time.monotonic() - t0)
+                print(f"[campaign] Attack {i}/{total} ({plan.category}/{plan.subcategory}) "
+                      f"FAILED after {elapsed_s}s: {exc}")
                 yield json.dumps({
                     "result": {
                         "category": plan.category,

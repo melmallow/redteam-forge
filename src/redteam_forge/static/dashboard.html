@@ -1762,7 +1762,7 @@
             status.textContent = `${msg.total_attacks} attacks planned — executing…`;
           }
           if (msg.ping) {
-            // Keepalive — ignore
+            status.textContent = `Attack ${msg.current}/${msg.total} in progress… (${msg.elapsed_s || '?'}s)`;
             continue;
           }
           if (msg.progress) {
