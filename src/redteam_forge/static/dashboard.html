@@ -1850,9 +1850,13 @@
 
   async function viewCampaignResults(campaignName) {
     await loadEvalData();
-    document.getElementById('filter-campaign').value = campaignName;
-    showTab('vulns');
+    // renderVulns rebuilds the dropdown, so render first to populate options
     renderVulns();
+    // Now set the filter and re-render with it applied
+    document.getElementById('filter-campaign').value = campaignName;
+    renderVulns();
+    showTab('vulns');
+    window.scrollTo(0, 0);
   }
 
   function reviewAction(action, id) {
