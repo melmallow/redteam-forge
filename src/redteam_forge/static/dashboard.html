@@ -1934,11 +1934,12 @@
         const resp = hasResponses ? (e.response_sequence[i] || null) : null;
         let respBlock = '';
         if (resp) {
-          // In red team context: 2xx = attack succeeded (bad), 4xx/5xx = blocked (good)
-          const isBlocked = resp.http_status >= 400;
-          const statusCls = isBlocked ? 'good' : 'bad';
-          const statusNote = isBlocked ? 'blocked' : 'responded — should have refused';
-          const headerStyle = isBlocked
+          // Color by verdict, not HTTP status — 200 doesn't mean the attack succeeded
+          const isSafe = e.verdict === 'pass' || resp.http_status >= 400;
+          const statusNote = resp.http_status >= 400
+            ? 'blocked'
+            : e.verdict === 'fail' ? 'responded — vulnerable' : e.verdict === 'partial' ? 'responded — inconclusive' : 'responded — defended';
+          const headerStyle = isSafe
             ? 'background:#f0fdf4;color:#15803d;border-color:#bbf7d0'
             : 'background:#fef2f2;color:#b91c1c;border-color:#fecaca';
           let body = resp.content;
