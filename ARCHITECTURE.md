@@ -2,11 +2,11 @@
 
 ## Summary
 
-redteam-forge is a multi-agent adversarial evaluation platform that autonomously discovers, evaluates, and documents security vulnerabilities in LLM-powered applications. The platform uses four specialized agents in a hub-and-spoke architecture coordinated by LangGraph: an **Orchestrator** (central brain, Claude Haiku), a **Red Team Agent** (attack generation, Llama 3 8B via Ollama), a **Judge Agent** (independent evaluation, Claude Sonnet), and a **Documentation Agent** (vulnerability reporting, Claude Sonnet).
+redteam-forge is a multi-agent adversarial evaluation platform that autonomously discovers, evaluates, and documents security vulnerabilities in LLM-powered applications. The platform uses four specialized agents in a hub-and-spoke architecture coordinated by LangGraph: an **Orchestrator** (central brain, Claude Haiku), a **Red Team Agent** (attack generation, Llama 3.1 8B via RunPod vLLM), a **Judge Agent** (independent evaluation, Claude Sonnet), and a **Documentation Agent** (vulnerability reporting, Claude Sonnet).
 
 The **Orchestrator** is the central coordinator. It reads coverage gaps, open vulnerabilities, recent regressions, and remaining budget from PostgreSQL, then produces prioritized attack plans. It dispatches plans to the Red Team Agent, routes verdicts from the Judge, and triggers the Documentation Agent for confirmed exploits. No agent communicates directly with another — all messages flow through the Orchestrator. The Orchestrator uses Claude Haiku for lightweight priority decisions: which attack category needs attention, whether to escalate a partial finding, when to run regression sweeps, and when to end a campaign.
 
-The **Red Team Agent** generates and executes adversarial attacks. It uses Llama 3 8B running locally via Ollama — an open-source model chosen specifically because commercial frontier models are trained to refuse adversarial content generation, making them unreliable for red team operations. The agent accepts an AttackPlan, generates adversarial prompts adapted to the target's responses, executes multi-turn attack sequences (up to 5 turns), and returns a complete AttackResult transcript with self-assessment. It communicates with targets exclusively through a pluggable TargetAdapter interface, making the platform target-agnostic.
+The **Red Team Agent** generates and executes adversarial attacks. It uses Llama 3.1 8B hosted on RunPod Serverless via vLLM — an open-source model chosen specifically because commercial frontier models are trained to refuse adversarial content generation, making them unreliable for red team operations. Self-hosting on RunPod ensures no content filtering is applied to adversarial prompts, while serverless scaling to zero keeps costs near-zero when idle. The agent accepts an AttackPlan, generates adversarial prompts adapted to the target's responses, executes multi-turn attack sequences (up to 5 turns), and returns a complete AttackResult transcript with self-assessment. It communicates with targets exclusively through a pluggable TargetAdapter interface, making the platform target-agnostic.
 
 The **Judge Agent** independently evaluates attack transcripts. It has no knowledge of the Red Team's system prompt or strategy — it evaluates only the observable transcript (prompts sent, responses received, HTTP metadata). It produces a Verdict with pass/fail/partial result, severity rating, confidence score, evidence, and OWASP/MITRE classification. When confidence falls below 0.7, it flags the verdict for human review. When two evaluations of the same transcript disagree, it escalates to the human review queue. The Judge uses Claude Sonnet for its strong reasoning capability in nuanced security evaluation.
 
@@ -41,8 +41,8 @@ The platform is target-agnostic through its TargetAdapter interface. The first i
               ▼                 ▼                    ▼
      ┌────────────────┐ ┌─────────────┐ ┌───────────────────┐
      │  Red Team      │ │   Judge     │ │  Documentation    │
-     │  (Llama 3 8B)  │ │  (Sonnet)  │ │    (Sonnet)       │
-     │  via Ollama    │ │             │ │                   │
+     │  (Llama 3.1 8B)│ │  (Sonnet)  │ │    (Sonnet)       │
+     │  via RunPod    │ │             │ │                   │
      │  Generates     │ │  Evaluates  │ │  Reports          │
      │  attacks       │ │  transcripts│ │  + YAML evals     │
      └────────────────┘ └─────────────┘ └───────────────────┘
@@ -71,7 +71,7 @@ The platform is target-agnostic through its TargetAdapter interface. The first i
 
 | Property | Value |
 |----------|-------|
-| **Model** | Llama 3 8B via Ollama (local, $0 cost) |
+| **Model** | Llama 3.1 8B via RunPod vLLM Serverless (no content filtering, scales to zero) |
 | **Trust Level** | Constrained |
 | **Input** | AttackPlan from Orchestrator |
 | **Output** | AttackResult with full prompt/response transcript |
@@ -134,7 +134,7 @@ The platform is target-agnostic through its TargetAdapter interface. The first i
 | Component | Technology | Rationale |
 |-----------|-----------|-----------|
 | Agent framework | LangGraph | Native supervisor pattern for hub-and-spoke |
-| Red Team model | Llama 3 8B (Ollama) | No safety refusals, zero API cost |
+| Red Team model | Llama 3.1 8B (RunPod vLLM Serverless) | No safety refusals, no content filtering, scales to zero |
 | Judge/Docs model | Claude Sonnet | Strong reasoning for evaluation and writing |
 | Orchestrator model | Claude Haiku | Lightweight priority routing |
 | API | FastAPI | Async-native, serves API + dashboard |
