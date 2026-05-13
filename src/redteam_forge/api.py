@@ -138,6 +138,23 @@ def health() -> HealthResponse:
     )
 
 
+@app.get("/api/debug/db")
+async def debug_db():
+    """Temporary debug endpoint to check DB state."""
+    if not _db_pool:
+        return {"error": "no pool"}
+    try:
+        async with _db_pool.acquire() as conn:
+            count = await conn.fetchval("SELECT COUNT(*) FROM eval_cases")
+            recent = await conn.fetch("SELECT id, campaign_name, created_at FROM eval_cases ORDER BY created_at DESC LIMIT 5")
+            return {
+                "count": count,
+                "recent": [dict(r) for r in recent],
+            }
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
 def _parse_eval_data(data: dict, fallback_id: str = "") -> EvalCase:
     """Convert a raw eval dict (from YAML or DB) into an EvalCase."""
     raw_prompts = data.get("prompt_sequence") or []
