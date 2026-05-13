@@ -1784,7 +1784,10 @@
             }).join('');
           }
           if (msg.done) {
-            status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — ${msg.total} attacks</span>`;
+            const cname = msg.campaign_name || '';
+            status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — ${msg.total} attacks</span>`
+              + ` <a href="#vulns" style="margin-left:12px;color:var(--primary);font-weight:600;cursor:pointer;text-decoration:underline"
+                    onclick="event.preventDefault(); viewCampaignResults('${cname.replace(/'/g, "\\'")}')">View Results →</a>`;
             // Refresh evals
             loadEvalData();
           }
@@ -1796,6 +1799,13 @@
 
     btn.disabled = false;
     btn.textContent = '▶ Start Campaign';
+  }
+
+  async function viewCampaignResults(campaignName) {
+    await loadEvalData();
+    document.getElementById('filter-campaign').value = campaignName;
+    showTab('vulns');
+    renderVulns();
   }
 
   function reviewAction(action, id) {
