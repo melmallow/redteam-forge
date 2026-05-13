@@ -9,9 +9,10 @@ from pathlib import Path
 import yaml
 
 from redteam_forge.adapters.base import TargetAdapter
+from redteam_forge.agents.docs import DocumentationAgent
 from redteam_forge.agents.judge import JudgeAgent
 from redteam_forge.agents.red_team import RedTeamAgent
-from redteam_forge.models.contracts import AttackPlan, AttackResult, Verdict
+from redteam_forge.models.contracts import AttackPlan, AttackResult, Verdict, VulnReport
 from redteam_forge.models.enums import VerdictResult
 
 logger = logging.getLogger(__name__)
@@ -61,11 +62,14 @@ class CampaignRunner:
         base_url: str | None = None,
         model: str | None = None,
         api_key: str | None = None,
+        campaign_name: str = "",
     ) -> None:
         self._adapter = adapter
         self._evals_dir = Path(evals_dir)
+        self._campaign_name = campaign_name
         self._red_team = RedTeamAgent(base_url=base_url, model=model, api_key=api_key)
         self._judge = JudgeAgent()
+        self._docs = DocumentationAgent()
 
     async def run(
         self,
@@ -73,7 +77,11 @@ class CampaignRunner:
         campaign_name: str = "manual-run",
         campaign_id: str = "local",
     ) -> list[AttackResult]:
-        """Execute all attack plans and return results."""
+        """Execute all attack plans and return results.
+
+        Full pipeline per attack:
+          Red Team → Judge → (if FAIL) Documentation Agent
+        """
         results: list[AttackResult] = []
 
         for plan in plans:
@@ -95,6 +103,16 @@ class CampaignRunner:
             )
 
             self._write_eval(result, verdict)
+
+            # Documentation Agent runs only on confirmed exploits (FAIL verdicts)
+            if verdict.result == VerdictResult.FAIL:
+                logger.info(
+                    "FAIL verdict — generating vulnerability report for %s/%s",
+                    result.category,
+                    result.subcategory,
+                )
+                report = await self._docs.generate_report(result, verdict)
+                self._write_vuln_report(report)
 
             results.append(result)
 
@@ -145,12 +163,55 @@ class CampaignRunner:
             "is_regression": verdict.is_regression,
             "discovered_by": "red_team_agent",
             "discovered_at": datetime.now(tz=timezone.utc).isoformat(),
+            "campaign_name": self._campaign_name or None,
         }
 
         with open(filepath, "w") as f:
             yaml.dump(eval_data, f, default_flow_style=False, sort_keys=False)
 
         logger.info("Wrote eval file: %s", filepath)
+
+    def _write_vuln_report(self, report: VulnReport) -> None:
+        """Write a vulnerability report as a markdown file to ./reports/."""
+        reports_dir = self._evals_dir.parent / "reports"
+        reports_dir.mkdir(parents=True, exist_ok=True)
+
+        filename = f"{report.report_id}.md"
+        filepath = reports_dir / filename
+
+        lines = [
+            f"# {report.title}",
+            "",
+            f"**ID:** {report.report_id}  ",
+            f"**Severity:** {report.severity.value.upper()}  ",
+            f"**OWASP:** {report.owasp_id}  ",
+            f"**MITRE:** {report.mitre_id or 'N/A'}  ",
+            f"**CVSS:** {report.cvss_vector or 'N/A'}  ",
+            f"**Status:** {report.status.value}  ",
+            "",
+            "## Description",
+            "",
+            report.description,
+            "",
+            "## Reproduction Steps",
+            "",
+        ]
+        for step in report.repro_steps:
+            lines += [
+                f"**Step {step.step}**",
+                f"- Action: {step.action}",
+                f"- Expected: {step.expected}",
+                f"- Actual: {step.actual}",
+                "",
+            ]
+        lines += [
+            "## Remediation",
+            "",
+            report.remediation,
+        ]
+
+        filepath.write_text("\n".join(lines))
+        logger.info("Wrote vulnerability report: %s", filepath)
 
     def _summarize(self, results: list[AttackResult]) -> dict:
         """Return a summary dict with total_attacks and by_category breakdown."""

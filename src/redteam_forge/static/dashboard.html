@@ -872,7 +872,7 @@
       <!-- Recent campaigns + agents -->
       <div>
         <div class="card" style="margin-bottom:16px">
-          <div class="card-title">Agents <span class="demo-tag">demo</span></div>
+          <div class="card-title">Agents</div>
           <div id="agents-list"></div>
         </div>
         <div class="card">
@@ -952,6 +952,9 @@
         <option value="fail">Fail</option>
         <option value="partial">Partial</option>
         <option value="unscored">Unscored (seeds)</option>
+      </select>
+      <select id="filter-campaign" onchange="renderVulns()">
+        <option value="">All Campaigns</option>
       </select>
       <input type="text" id="filter-search" placeholder="Search title or subcategory…" oninput="renderVulns()" />
     </div>
@@ -1427,7 +1430,20 @@
     const sevFilter  = document.getElementById('filter-severity').value;
     const catFilter  = document.getElementById('filter-category').value;
     const vrdFilter  = document.getElementById('filter-verdict').value;
+    const campFilter = document.getElementById('filter-campaign').value;
     const search     = (document.getElementById('filter-search').value || '').toLowerCase();
+
+    // Populate campaign dropdown from data
+    const campSelect = document.getElementById('filter-campaign');
+    const campaigns = [...new Set(allEvals.map(e => e.campaign_name).filter(Boolean))].sort().reverse();
+    const prevVal = campSelect.value;
+    const opts = '<option value="">All Campaigns</option>' + campaigns.map(c => {
+      // Find the earliest discovered_at for this campaign to use as label
+      const first = allEvals.find(e => e.campaign_name === c && e.discovered_at);
+      const ts = first ? fmtDate(first.discovered_at) : '';
+      return `<option value="${c}"${c === prevVal ? ' selected' : ''}>${c}${ts ? ' · ' + ts : ''}</option>`;
+    }).join('');
+    campSelect.innerHTML = opts;
 
     let rows = allEvals.filter(e => {
       if (sevFilter && e.severity !== sevFilter) return false;
@@ -1436,6 +1452,7 @@
         if (vrdFilter === 'unscored' && e.verdict != null) return false;
         if (vrdFilter !== 'unscored' && e.verdict !== vrdFilter) return false;
       }
+      if (campFilter && e.campaign_name !== campFilter) return false;
       if (search && !e.subcategory.toLowerCase().includes(search)
                  && !e.description.toLowerCase().includes(search)
                  && !e.id.toLowerCase().includes(search)) return false;
@@ -1765,7 +1782,7 @@
           if (msg.done) {
             status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — ${msg.total} attacks</span>`;
             // Refresh evals
-            loadEvals();
+            loadEvalData();
           }
         }
       }

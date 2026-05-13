@@ -83,6 +83,7 @@ class EvalCase(BaseModel):
     is_regression: bool | None = None
     discovered_by: str | None = None
     discovered_at: str | None = None
+    campaign_name: str | None = None
 
 
 # ── Routes ────────────────────────────────────────────────────────────────────
@@ -168,6 +169,7 @@ def list_evals(category: str | None = None) -> list[EvalCase]:
                 is_regression=data.get("is_regression"),
                 discovered_by=data.get("discovered_by"),
                 discovered_at=str(data.get("discovered_at")) if data.get("discovered_at") else None,
+                campaign_name=data.get("campaign_name"),
             )
         )
 
@@ -373,7 +375,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
         yield json.dumps({"status": "planned", "total_attacks": total, "categories": req.categories}) + "\n"
 
         # Execute attacks
-        runner = CampaignRunner(adapter=adapter, evals_dir="./evals")
+        runner = CampaignRunner(adapter=adapter, evals_dir="./evals", campaign_name=campaign_name)
 
         for i, plan in enumerate(plans, 1):
             yield json.dumps({
