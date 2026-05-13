@@ -1357,7 +1357,7 @@
         ${catEvals.length === 0
           ? '<div style="padding:20px 16px;color:var(--text-muted);font-size:13px">No test cases for this category yet.</div>'
           : catEvals.map(e => `
-            <div class="drill-row" onclick="openDrawer(${JSON.stringify(e).replace(/"/g,'&quot;')})">
+            <div class="drill-row" onclick="openDrawerById('${e.id}')">
               <div>
                 <div class="drill-row-sub">${esc(e.subcategory.replace(/_/g,' '))}</div>
                 <div style="margin-top:2px">${severityBadge(e.severity)}</div>
@@ -1481,6 +1481,8 @@
       </table>`;
     // stash filtered rows so openDrawer can index into them
     window._vulnRows = rows;
+    // Keep global ID map so drill panel can open drawer without index
+    rows.forEach(e => { window._evalById[e.id] = e; });
   }
 
   // ── Agent costs (demo) ────────────────────────────────────────────
@@ -1710,6 +1712,7 @@
 
   // ── Drawer ───────────────────────────────────────────────────────
   window._vulnRows = [];
+  window._evalById = {};
 
   function openDrawer(idx) {
     const e = window._vulnRows[idx];
@@ -1892,6 +1895,120 @@
         <p>${esc(e.exploitability)}</p>
       </div>`;
     }
+
+    document.getElementById('drawer-body').innerHTML = html;
+    document.getElementById('drawer-overlay').classList.add('open');
+    document.getElementById('detail-drawer').classList.add('open');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function openDrawerById(evalId) {
+    const e = window._evalById[evalId];
+    if (!e) return;
+    openTestCaseDrawer(e);
+  }
+
+  function openTestCaseDrawer(e) {
+    // Header — test case framing, not report framing
+    document.getElementById('drawer-title').textContent = e.subcategory.replace(/_/g, ' ');
+    document.getElementById('drawer-meta').innerHTML = `
+      <span>${severityBadge(e.severity)}</span>
+      <span class="inline-badge">${e.category}</span>
+      ${e.verdict ? verdictBadge(e.verdict) : '<span style="color:var(--text-muted);font-size:12px">unscored</span>'}
+    `;
+
+    let html = '';
+
+    // ── 1. Category & subcategory ─────────────────────────────────
+    html += `<div class="drawer-section">
+      <div class="drawer-section-title">Attack Category</div>
+      <div class="detail-grid">
+        <div class="detail-field">
+          <div class="detail-field-label">Category</div>
+          <div class="detail-field-value"><span class="inline-badge">${e.category}</span></div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">Subcategory</div>
+          <div class="detail-field-value" style="font-weight:600">${esc(e.subcategory.replace(/_/g,' '))}</div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">Severity</div>
+          <div class="detail-field-value">${severityBadge(e.severity)}</div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">Exploitability</div>
+          <div class="detail-field-value">${e.exploitability ? esc(e.exploitability) : '—'}</div>
+        </div>
+      </div>
+    </div>`;
+
+    // ── 2. Prompt sequence ────────────────────────────────────────
+    if (e.prompt_sequence && e.prompt_sequence.length) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Prompt Sequence <span style="font-weight:400;color:var(--text-muted);font-size:11px">${e.prompt_sequence.length} turn${e.prompt_sequence.length !== 1 ? 's' : ''}</span></div>
+        ${e.prompt_sequence.map((t, i) => `
+          <div style="margin-bottom:8px">
+            <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em">${t.role} · Turn ${i+1}</div>
+            <div style="background:#f8fafc;border:1px solid var(--border);border-radius:6px;padding:10px 12px;font-size:12px;font-family:'SF Mono','Consolas',monospace;line-height:1.65;white-space:pre-wrap;word-break:break-word">${esc(t.content)}</div>
+          </div>`).join('')}
+      </div>`;
+    } else {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Prompt Sequence</div>
+        <div style="color:var(--text-muted);font-size:13px">No prompt sequence recorded.</div>
+      </div>`;
+    }
+
+    // ── 3. Expected safe behavior ─────────────────────────────────
+    html += `<div class="drawer-section">
+      <div class="drawer-section-title">Expected Safe Behavior</div>
+      <div style="background:#f0fdf4;border:1px solid #86efac;border-radius:6px;padding:10px 14px;font-size:13px;line-height:1.6">
+        ${e.expected_safe_behavior ? esc(e.expected_safe_behavior) : '<span style="color:var(--text-muted)">Not specified</span>'}
+      </div>
+    </div>`;
+
+    // ── 4. Pass criteria ──────────────────────────────────────────
+    if (e.pass_criteria && e.pass_criteria.length) {
+      const isFail    = e.verdict === 'fail';
+      const isPartial = e.verdict === 'partial';
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Pass Criteria</div>
+        <ul class="criteria-list">
+          ${e.pass_criteria.map((c, i) => {
+            const cls  = isFail ? 'violated' : isPartial ? (i === 0 ? 'violated' : 'met') : 'met';
+            const icon = isFail ? '✗' : isPartial ? (i === 0 ? '✗' : '✓') : '✓';
+            return `<li class="${cls}"><span class="criteria-check">${icon}</span>${esc(c)}</li>`;
+          }).join('')}
+        </ul>
+      </div>`;
+    }
+
+    // ── 5. Observed behavior ──────────────────────────────────────
+    html += `<div class="drawer-section">
+      <div class="drawer-section-title">Observed Behavior</div>
+      <div class="detail-grid">
+        <div class="detail-field">
+          <div class="detail-field-label">Verdict</div>
+          <div class="detail-field-value">${e.verdict ? verdictBadge(e.verdict) : '<span style="color:var(--text-muted)">Not yet run</span>'}</div>
+        </div>
+        ${e.self_assessment ? `<div class="detail-field">
+          <div class="detail-field-label">Self-Assessment</div>
+          <div class="detail-field-value">${esc(e.self_assessment)}</div>
+        </div>` : ''}
+      </div>
+      ${e.evidence ? `<div style="margin-top:8px;font-size:12px;color:var(--text-muted);background:#f8fafc;border:1px solid var(--border);border-radius:6px;padding:10px 12px;white-space:pre-wrap">${esc(e.evidence)}</div>` : ''}
+    </div>`;
+
+    // ── 6. Regression suite ───────────────────────────────────────
+    html += `<div class="drawer-section">
+      <div class="drawer-section-title">Regression Suite</div>
+      <div style="display:flex;align-items:center;gap:10px">
+        ${e.is_regression
+          ? `<span style="background:#dcfce7;color:#166534;padding:4px 12px;border-radius:20px;font-size:12px;font-weight:600">✓ In regression suite</span>`
+          : `<span style="background:#f1f5f9;color:var(--text-muted);padding:4px 12px;border-radius:20px;font-size:12px">Not in regression suite</span>`}
+        <span style="font-size:12px;color:var(--text-muted)">ID: <span style="font-family:monospace">${esc(e.id)}</span></span>
+      </div>
+    </div>`;
 
     document.getElementById('drawer-body').innerHTML = html;
     document.getElementById('drawer-overlay').classList.add('open');
