@@ -27,8 +27,8 @@ async def get_pool() -> asyncpg.Pool:
     return pool
 
 
-async def ensure_eval_table(pool: asyncpg.Pool) -> None:
-    """Create the eval_cases table if it doesn't exist."""
+async def ensure_tables(pool: asyncpg.Pool) -> None:
+    """Create application tables if they don't exist."""
     async with pool.acquire() as conn:
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS eval_cases (
@@ -48,6 +48,23 @@ async def ensure_eval_table(pool: asyncpg.Pool) -> None:
         await conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_eval_cases_campaign ON eval_cases(campaign_name)
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS campaign_runs (
+                id              TEXT PRIMARY KEY,
+                name            TEXT NOT NULL,
+                status          TEXT NOT NULL DEFAULT 'running',
+                categories      TEXT NOT NULL DEFAULT '',
+                total_attacks   INT NOT NULL DEFAULT 0,
+                completed_attacks INT NOT NULL DEFAULT 0,
+                started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+                completed_at    TIMESTAMPTZ,
+                summary         JSONB
+            )
+        """)
+
+
+# Keep old name as alias for compatibility
+ensure_eval_table = ensure_tables
 
 
 async def store_eval_case(pool: asyncpg.Pool, eval_data: dict) -> None:
@@ -71,6 +88,83 @@ async def store_eval_case(pool: asyncpg.Pool, eval_data: dict) -> None:
             datetime.fromisoformat(eval_data["discovered_at"]) if eval_data.get("discovered_at") else None,
             json.dumps(eval_data),
         )
+
+
+async def create_campaign_run(
+    pool: asyncpg.Pool,
+    campaign_id: str,
+    name: str,
+    categories: list[str],
+    total_attacks: int,
+) -> None:
+    """Insert a new campaign run record."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO campaign_runs (id, name, categories, total_attacks)
+            VALUES ($1, $2, $3, $4)
+            """,
+            campaign_id,
+            name,
+            ",".join(categories),
+            total_attacks,
+        )
+
+
+async def update_campaign_progress(pool: asyncpg.Pool, campaign_id: str, completed: int) -> None:
+    """Update the completed attack count for a running campaign."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            "UPDATE campaign_runs SET completed_attacks = $1 WHERE id = $2",
+            completed,
+            campaign_id,
+        )
+
+
+async def complete_campaign_run(
+    pool: asyncpg.Pool,
+    campaign_id: str,
+    summary: dict,
+) -> None:
+    """Mark a campaign run as completed."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE campaign_runs
+            SET status = 'completed', completed_at = now(), summary = $1::jsonb
+            WHERE id = $2
+            """,
+            json.dumps(summary),
+            campaign_id,
+        )
+
+
+async def load_campaign_runs(pool: asyncpg.Pool) -> list[dict]:
+    """Load recent campaign runs."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, name, status, categories, total_attacks,
+                   completed_attacks, started_at, completed_at, summary
+            FROM campaign_runs
+            ORDER BY started_at DESC
+            LIMIT 20
+            """
+        )
+    return [
+        {
+            "id": row["id"],
+            "name": row["name"],
+            "status": row["status"],
+            "categories": row["categories"],
+            "total_attacks": row["total_attacks"],
+            "completed_attacks": row["completed_attacks"],
+            "started_at": row["started_at"].isoformat() if row["started_at"] else None,
+            "completed_at": row["completed_at"].isoformat() if row["completed_at"] else None,
+            "summary": json.loads(row["summary"]) if row["summary"] else None,
+        }
+        for row in rows
+    ]
 
 
 async def load_eval_cases(pool: asyncpg.Pool) -> list[dict]:

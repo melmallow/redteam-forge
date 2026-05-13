@@ -17,7 +17,16 @@ from pydantic import BaseModel
 
 from redteam_forge.adapters.openemr import OpenEMRAdapter
 from redteam_forge.agents.orchestrator import OrchestratorAgent
-from redteam_forge.db.connection import ensure_eval_table, get_pool, load_eval_cases, store_eval_case
+from redteam_forge.db.connection import (
+    complete_campaign_run,
+    create_campaign_run,
+    ensure_tables,
+    get_pool,
+    load_campaign_runs,
+    load_eval_cases,
+    store_eval_case,
+    update_campaign_progress,
+)
 from redteam_forge.runners.campaign import CampaignRunner
 from redteam_forge.runners.regression import RegressionRunner
 
@@ -46,7 +55,7 @@ async def lifespan(app: FastAPI):
     if db_url:
         try:
             _db_pool = await get_pool()
-            await ensure_eval_table(_db_pool)
+            await ensure_tables(_db_pool)
             print(f"[redteam-forge] Database connected (host: {db_url.split('@')[1].split('/')[0] if '@' in db_url else '?'})")
         except Exception as exc:
             print(f"[redteam-forge] Database connection FAILED: {exc}")
@@ -393,6 +402,18 @@ async def run_regression(req: RegressionRequest) -> StreamingResponse:
 
 # ── Campaign ──────────────────────────────────────────────────────────────────
 
+@app.get("/api/campaigns")
+async def list_campaigns():
+    """Return recent campaign runs from the database."""
+    if not _db_pool:
+        return []
+    try:
+        return await load_campaign_runs(_db_pool)
+    except Exception as exc:
+        print(f"[campaigns] Failed to load: {exc}")
+        return []
+
+
 class CampaignRequest(BaseModel):
     categories: list[str] = ["LLM01", "LLM06", "LLM09"]
     max_turns: int = 5
@@ -452,8 +473,17 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
         total = len(plans)
         yield json.dumps({"status": "planned", "total_attacks": total, "categories": req.categories}) + "\n"
 
+        # Record campaign in DB
+        campaign_id = campaign_name  # use name as ID for simplicity
+        if _db_pool:
+            try:
+                await create_campaign_run(_db_pool, campaign_id, campaign_name, req.categories, total)
+            except Exception as exc:
+                print(f"[campaign] Failed to create campaign record: {exc}")
+
         # Execute attacks
         runner = CampaignRunner(adapter=adapter, evals_dir="./evals", campaign_name=campaign_name)
+        completed_count = 0
 
         import time as _time
 
@@ -501,10 +531,11 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                       f"completed in {elapsed_s}s — verdict={verdict.result}")
 
                 # Persist to database if available
+                completed_count += 1
                 if _db_pool:
                     try:
                         await store_eval_case(_db_pool, eval_data)
-                        print(f"[campaign] Attack {i}/{total} persisted to DB")
+                        await update_campaign_progress(_db_pool, campaign_id, completed_count)
                     except Exception as db_exc:
                         print(f"[campaign] DB persist failed for attack {i}: {db_exc}")
 
@@ -539,6 +570,16 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                     "current": i,
                     "total": total,
                 }) + "\n"
+
+        # Mark campaign as completed in DB
+        if _db_pool:
+            try:
+                await complete_campaign_run(_db_pool, campaign_id, {
+                    "total_attacks": total,
+                    "completed": completed_count,
+                })
+            except Exception as exc:
+                print(f"[campaign] Failed to complete campaign record: {exc}")
 
         yield json.dumps({"done": True, "total": total, "campaign_name": campaign_name}) + "\n"
 
