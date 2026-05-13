@@ -866,6 +866,14 @@
           <button class="btn btn-primary" id="campaign-run-btn" onclick="launchCampaign()" style="flex:1">▶ Start Campaign</button>
           <span id="campaign-status" style="font-size:12px;color:var(--text-muted)"></span>
         </div>
+        <div id="campaign-view-results" style="display:none;margin-top:8px">
+          <a id="campaign-view-link" href="#vulns"
+             style="font-size:13px;font-weight:600;color:var(--text-muted);pointer-events:none;text-decoration:none;opacity:0.5"
+             onclick="event.preventDefault(); viewCampaignResults(this.dataset.campaign)">
+            View Results →
+          </a>
+          <span id="campaign-view-hint" style="font-size:11px;color:var(--text-muted);margin-left:8px">campaign in progress…</span>
+        </div>
         <div id="campaign-results" style="margin-top:16px"></div>
       </div>
 
@@ -1721,10 +1729,14 @@
     const btn = document.getElementById('campaign-run-btn');
     const status = document.getElementById('campaign-status');
     const resultsDiv = document.getElementById('campaign-results');
+    const viewResultsWrap = document.getElementById('campaign-view-results');
+    const viewLink = document.getElementById('campaign-view-link');
+    const viewHint = document.getElementById('campaign-view-hint');
     btn.disabled = true;
     btn.textContent = '⏳ Running…';
     status.textContent = 'Connecting…';
     resultsDiv.innerHTML = '';
+    viewResultsWrap.style.display = 'none';
 
     try {
       const resp = await fetch('/api/campaign/run', {
@@ -1760,6 +1772,7 @@
           }
           if (msg.status === 'planned') {
             status.textContent = `${msg.total_attacks} attacks planned — executing…`;
+            viewResultsWrap.style.display = 'block';
           }
           if (msg.ping) {
             status.textContent = `Attack ${msg.current}/${msg.total} in progress… (${msg.elapsed_s || '?'}s)`;
@@ -1785,9 +1798,15 @@
           }
           if (msg.done) {
             const cname = msg.campaign_name || '';
-            status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — ${msg.total} attacks</span>`
-              + ` <a href="#vulns" style="margin-left:12px;color:var(--primary);font-weight:600;cursor:pointer;text-decoration:underline"
-                    onclick="event.preventDefault(); viewCampaignResults('${cname.replace(/'/g, "\\'")}')">View Results →</a>`;
+            status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — ${msg.total} attacks</span>`;
+            // Activate the View Results link
+            viewLink.dataset.campaign = cname;
+            viewLink.style.color = 'var(--primary)';
+            viewLink.style.pointerEvents = 'auto';
+            viewLink.style.opacity = '1';
+            viewLink.style.textDecoration = 'underline';
+            viewLink.style.cursor = 'pointer';
+            viewHint.textContent = '';
             // Refresh evals
             loadEvalData();
           }
