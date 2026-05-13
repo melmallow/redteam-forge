@@ -13,15 +13,12 @@ First target: OpenEMR Clinical Co-Pilot.
 # Install dependencies
 pip install -e ".[dev]"
 
-# Pull Llama 3 model (powers the Red Team agent)
-ollama pull llama3.1:latest
-
 # Start PostgreSQL
 docker compose up -d
 
 # Copy and configure environment
 cp .env.example .env
-# Edit .env with your OpenEMR credentials and patient PID
+# Edit .env with your OpenEMR credentials, patient PID, and RunPod API key
 
 # Run a campaign against the live target (authenticated path)
 python scripts/run_campaign.py \
