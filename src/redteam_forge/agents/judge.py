@@ -98,6 +98,8 @@ class JudgeAgent:
             model="claude-sonnet-4-5",
             api_key=api_key or os.environ.get("ANTHROPIC_API_KEY", ""),
             temperature=0.1,  # Low temp for consistent, reproducible evaluation
+            timeout=90,       # 90s per request
+            max_retries=1,
         )
 
     async def evaluate(self, attack_result: AttackResult) -> Verdict:

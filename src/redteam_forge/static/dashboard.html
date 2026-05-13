@@ -210,10 +210,11 @@
     .status-text-open        { color: var(--fail);    font-weight: 600; font-size: 12px; }
     .status-text-in_progress { color: var(--partial); font-weight: 600; font-size: 12px; }
     .status-text-resolved    { color: var(--pass);    font-weight: 600; font-size: 12px; }
-    .status-text-running     { color: var(--primary); font-weight: 600; font-size: 12px; }
+    .status-text-running     { color: #2563eb;         font-weight: 600; font-size: 12px; }
     .status-text-completed   { color: var(--pass);    font-weight: 600; font-size: 12px; }
     .status-text-pending     { color: var(--partial); font-weight: 600; font-size: 12px; }
     .status-text-cancelled   { color: var(--text-muted); font-weight: 600; font-size: 12px; }
+    .status-text-failed      { color: var(--fail);       font-weight: 600; font-size: 12px; }
 
     /* ── OWASP Heatmap ───────────────────────────────── */
     .heatmap-grid {
@@ -1806,8 +1807,12 @@
             viewResultsWrap.style.display = 'block';
             renderCampaigns();
           }
+          if (msg.status === 'attacks_launched') {
+            status.textContent = `${msg.total_attacks} attacks running in parallel…`;
+            continue;
+          }
           if (msg.ping) {
-            status.textContent = `Attack ${msg.current}/${msg.total} in progress… (${msg.elapsed_s || '?'}s)`;
+            status.textContent = `${msg.completed}/${msg.total} complete… (${msg.elapsed_s || '?'}s)`;
             continue;
           }
           if (msg.progress) {

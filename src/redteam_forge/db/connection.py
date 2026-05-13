@@ -125,18 +125,31 @@ async def complete_campaign_run(
     pool: asyncpg.Pool,
     campaign_id: str,
     summary: dict,
+    status: str = "completed",
 ) -> None:
-    """Mark a campaign run as completed."""
+    """Mark a campaign run as completed (or failed)."""
     async with pool.acquire() as conn:
         await conn.execute(
             """
             UPDATE campaign_runs
-            SET status = 'completed', completed_at = now(), summary = $1::jsonb
-            WHERE id = $2
+            SET status = $1, completed_at = now(), summary = $2::jsonb
+            WHERE id = $3
             """,
+            status,
             json.dumps(summary),
             campaign_id,
         )
+
+
+async def fail_stale_campaigns(pool: asyncpg.Pool) -> int:
+    """Mark any 'running' campaigns as 'failed' (e.g. after server restart)."""
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            "UPDATE campaign_runs SET status = 'failed', completed_at = now() WHERE status = 'running'"
+        )
+    # result is like "UPDATE 3"
+    count = int(result.split()[-1])
+    return count
 
 
 async def load_campaign_runs(pool: asyncpg.Pool) -> list[dict]:

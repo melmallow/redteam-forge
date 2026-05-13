@@ -29,6 +29,8 @@ class RedTeamAgent:
             model=model or os.environ.get("RUNPOD_MODEL", _DEFAULT_MODEL),
             api_key=api_key or os.environ.get("RUNPOD_API_KEY", ""),
             temperature=0.9,
+            timeout=180,        # 180s connect+read (covers RunPod ~70s cold start + inference)
+            max_retries=1,
         )
 
     async def execute(
