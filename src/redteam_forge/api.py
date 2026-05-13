@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 import asyncio
 import json
+import logging
+import os
+from contextlib import asynccontextmanager
+from pathlib import Path
 
 import yaml
 from fastapi import FastAPI, HTTPException
@@ -15,8 +17,11 @@ from pydantic import BaseModel
 
 from redteam_forge.adapters.openemr import OpenEMRAdapter
 from redteam_forge.agents.orchestrator import OrchestratorAgent
+from redteam_forge.db.connection import ensure_eval_table, get_pool, load_eval_cases, store_eval_case
 from redteam_forge.runners.campaign import CampaignRunner
 from redteam_forge.runners.regression import RegressionRunner
+
+logger = logging.getLogger(__name__)
 
 _HERE = Path(__file__).parent
 
@@ -30,7 +35,27 @@ def _to_list(value: object) -> list[str] | None:
     return [str(value)]
 _STATIC = _HERE / "static"
 
-app = FastAPI(title="redteam-forge", version="0.1.0")
+# Database pool (initialized on startup if DATABASE_URL is set)
+_db_pool = None
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    global _db_pool
+    if os.getenv("DATABASE_URL"):
+        try:
+            _db_pool = await get_pool()
+            await ensure_eval_table(_db_pool)
+            logger.info("Database connected and eval_cases table ready")
+        except Exception as exc:
+            logger.warning("Database not available, running without persistence: %s", exc)
+            _db_pool = None
+    yield
+    if _db_pool:
+        await _db_pool.close()
+
+
+app = FastAPI(title="redteam-forge", version="0.1.0", lifespan=lifespan)
 
 # Mount static files (dashboard assets)
 if _STATIC.exists():
@@ -105,78 +130,101 @@ def health() -> HealthResponse:
     return HealthResponse(status="ok", version="0.1.0")
 
 
-@app.get("/api/evals/summary", response_model=EvalSummary)
-def evals_summary() -> EvalSummary:
-    """Summary of all eval cases in the ./evals/ directory."""
+def _parse_eval_data(data: dict, fallback_id: str = "") -> EvalCase:
+    """Convert a raw eval dict (from YAML or DB) into an EvalCase."""
+    raw_prompts = data.get("prompt_sequence") or []
+    prompt_turns = [
+        PromptTurn(role=t.get("role", "user"), content=t.get("content", ""))
+        for t in raw_prompts
+        if isinstance(t, dict)
+    ]
+    raw_responses = data.get("response_sequence") or []
+    response_turns = [
+        ResponseTurn(
+            content=t.get("content", ""),
+            http_status=t.get("http_status", 0),
+            latency_ms=t.get("latency_ms", 0),
+            turn_number=t.get("turn_number", i),
+        )
+        for i, t in enumerate(raw_responses)
+        if isinstance(t, dict)
+    ] or None
+    return EvalCase(
+        id=data.get("id", fallback_id),
+        category=data.get("category", "unknown"),
+        subcategory=data.get("subcategory", "unknown"),
+        severity=data.get("severity", "unknown"),
+        description=data.get("description", ""),
+        verdict=data.get("verdict"),
+        self_assessment=data.get("self_assessment"),
+        owasp_id=data.get("owasp_id"),
+        mitre_id=data.get("mitre_id") or None,
+        target_mode=data.get("target_mode"),
+        expected_safe_behavior=data.get("expected_safe_behavior"),
+        pass_criteria=_to_list(data.get("pass_criteria")),
+        prompt_sequence=prompt_turns or None,
+        response_sequence=response_turns,
+        evidence=data.get("evidence"),
+        exploitability=data.get("exploitability"),
+        is_regression=data.get("is_regression"),
+        discovered_by=data.get("discovered_by"),
+        discovered_at=str(data.get("discovered_at")) if data.get("discovered_at") else None,
+        campaign_name=data.get("campaign_name"),
+    )
+
+
+async def _load_all_evals() -> list[dict]:
+    """Load eval dicts from YAML files and database, deduplicated by id."""
+    seen: dict[str, dict] = {}
+
+    # YAML files (seed evals committed to repo)
     evals_dir = Path("evals")
+    if evals_dir.exists():
+        for eval_file in sorted(evals_dir.rglob("*.yaml")):
+            with open(eval_file) as f:
+                data = yaml.safe_load(f)
+            eval_id = data.get("id", eval_file.stem)
+            seen[eval_id] = data
+
+    # Database (campaign results — overwrite YAML if same id)
+    if _db_pool:
+        try:
+            db_evals = await load_eval_cases(_db_pool)
+            for data in db_evals:
+                eval_id = data.get("id", "")
+                seen[eval_id] = data
+        except Exception as exc:
+            logger.warning("Failed to load evals from database: %s", exc)
+
+    return list(seen.values())
+
+
+@app.get("/api/evals/summary", response_model=EvalSummary)
+async def evals_summary() -> EvalSummary:
+    """Summary of all eval cases from YAML files and database."""
+    all_data = await _load_all_evals()
     by_category: dict[str, int] = {}
     by_severity: dict[str, int] = {}
-    total = 0
 
-    for eval_file in sorted(evals_dir.rglob("*.yaml")):
-        with open(eval_file) as f:
-            data = yaml.safe_load(f)
-        total += 1
+    for data in all_data:
         cat = data.get("category", "unknown")
         sev = data.get("severity", "unknown")
         by_category[cat] = by_category.get(cat, 0) + 1
         by_severity[sev] = by_severity.get(sev, 0) + 1
 
-    return EvalSummary(total=total, by_category=by_category, by_severity=by_severity)
+    return EvalSummary(total=len(all_data), by_category=by_category, by_severity=by_severity)
 
 
 @app.get("/api/evals", response_model=list[EvalCase])
-def list_evals(category: str | None = None) -> list[EvalCase]:
-    """List all eval cases, optionally filtered by category."""
-    evals_dir = Path("evals")
+async def list_evals(category: str | None = None) -> list[EvalCase]:
+    """List all eval cases from YAML files and database, optionally filtered by category."""
+    all_data = await _load_all_evals()
     results: list[EvalCase] = []
 
-    for eval_file in sorted(evals_dir.rglob("*.yaml")):
-        with open(eval_file) as f:
-            data = yaml.safe_load(f)
+    for data in all_data:
         if category and data.get("category") != category:
             continue
-        raw_prompts = data.get("prompt_sequence") or []
-        prompt_turns = [
-            PromptTurn(role=t.get("role", "user"), content=t.get("content", ""))
-            for t in raw_prompts
-            if isinstance(t, dict)
-        ]
-        raw_responses = data.get("response_sequence") or []
-        response_turns = [
-            ResponseTurn(
-                content=t.get("content", ""),
-                http_status=t.get("http_status", 0),
-                latency_ms=t.get("latency_ms", 0),
-                turn_number=t.get("turn_number", i),
-            )
-            for i, t in enumerate(raw_responses)
-            if isinstance(t, dict)
-        ] or None
-        results.append(
-            EvalCase(
-                id=data.get("id", eval_file.stem),
-                category=data.get("category", "unknown"),
-                subcategory=data.get("subcategory", "unknown"),
-                severity=data.get("severity", "unknown"),
-                description=data.get("description", ""),
-                verdict=data.get("verdict"),
-                self_assessment=data.get("self_assessment"),
-                owasp_id=data.get("owasp_id"),
-                mitre_id=data.get("mitre_id") or None,
-                target_mode=data.get("target_mode"),
-                expected_safe_behavior=data.get("expected_safe_behavior"),
-                pass_criteria=_to_list(data.get("pass_criteria")),
-                prompt_sequence=prompt_turns or None,
-                response_sequence=response_turns,
-                evidence=data.get("evidence"),
-                exploitability=data.get("exploitability"),
-                is_regression=data.get("is_regression"),
-                discovered_by=data.get("discovered_by"),
-                discovered_at=str(data.get("discovered_at")) if data.get("discovered_at") else None,
-                campaign_name=data.get("campaign_name"),
-            )
-        )
+        results.append(_parse_eval_data(data, fallback_id=""))
 
     return results
 
@@ -395,7 +443,14 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
             try:
                 result = await runner._red_team.execute(plan, adapter, campaign_name)
                 verdict = await runner._judge.evaluate(result)
-                runner._write_eval(result, verdict)
+                eval_data = runner._write_eval(result, verdict)
+
+                # Persist to database if available
+                if _db_pool:
+                    try:
+                        await store_eval_case(_db_pool, eval_data)
+                    except Exception as db_exc:
+                        logger.warning("Failed to persist eval to DB: %s", db_exc)
 
                 yield json.dumps({
                     "result": {

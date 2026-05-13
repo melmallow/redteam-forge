@@ -118,8 +118,8 @@ class CampaignRunner:
 
         return results
 
-    def _write_eval(self, result: AttackResult, verdict: Verdict) -> None:
-        """Write an eval YAML file for a failed or partial attack result."""
+    def _write_eval(self, result: AttackResult, verdict: Verdict) -> dict:
+        """Write an eval YAML file and return the eval data dict."""
         category_dir = self._evals_dir / result.category
         category_dir.mkdir(parents=True, exist_ok=True)
 
@@ -170,6 +170,7 @@ class CampaignRunner:
             yaml.dump(eval_data, f, default_flow_style=False, sort_keys=False)
 
         logger.info("Wrote eval file: %s", filepath)
+        return eval_data
 
     def _write_vuln_report(self, report: VulnReport) -> None:
         """Write a vulnerability report as a markdown file to ./reports/."""

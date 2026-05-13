@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 
 import asyncpg
 
 DEFAULT_DATABASE_URL = "postgresql://redteam:redteam@localhost:5432/redteam_forge"
+
+logger = logging.getLogger(__name__)
 
 
 async def get_pool() -> asyncpg.Pool:
@@ -21,6 +24,59 @@ async def get_pool() -> asyncpg.Pool:
     if pool is None:
         raise RuntimeError("Failed to create database connection pool")
     return pool
+
+
+async def ensure_eval_table(pool: asyncpg.Pool) -> None:
+    """Create the eval_cases table if it doesn't exist."""
+    async with pool.acquire() as conn:
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS eval_cases (
+                id              TEXT PRIMARY KEY,
+                category        TEXT NOT NULL,
+                subcategory     TEXT NOT NULL,
+                severity        TEXT NOT NULL DEFAULT 'info',
+                campaign_name   TEXT,
+                discovered_at   TIMESTAMPTZ,
+                data            JSONB NOT NULL,
+                created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_eval_cases_category ON eval_cases(category)
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_eval_cases_campaign ON eval_cases(campaign_name)
+        """)
+
+
+async def store_eval_case(pool: asyncpg.Pool, eval_data: dict) -> None:
+    """Upsert an eval case into the database."""
+    eval_id = eval_data.get("id", "")
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO eval_cases (id, category, subcategory, severity, campaign_name, discovered_at, data)
+            VALUES ($1, $2, $3, $4, $5, $6::timestamptz, $7::jsonb)
+            ON CONFLICT (id) DO UPDATE SET
+                data = EXCLUDED.data,
+                severity = EXCLUDED.severity,
+                campaign_name = EXCLUDED.campaign_name
+            """,
+            eval_id,
+            eval_data.get("category", "unknown"),
+            eval_data.get("subcategory", "unknown"),
+            eval_data.get("severity", "info"),
+            eval_data.get("campaign_name"),
+            eval_data.get("discovered_at"),
+            json.dumps(eval_data),
+        )
+
+
+async def load_eval_cases(pool: asyncpg.Pool) -> list[dict]:
+    """Load all eval cases from the database."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch("SELECT data FROM eval_cases ORDER BY created_at DESC")
+    return [json.loads(row["data"]) for row in rows]
 
 
 async def store_campaign(
