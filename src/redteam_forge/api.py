@@ -14,6 +14,8 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 from redteam_forge.adapters.openemr import OpenEMRAdapter
+from redteam_forge.agents.orchestrator import OrchestratorAgent
+from redteam_forge.runners.campaign import CampaignRunner
 from redteam_forge.runners.regression import RegressionRunner
 
 _HERE = Path(__file__).parent
@@ -305,5 +307,118 @@ async def run_regression(req: RegressionRequest) -> StreamingResponse:
             "passed": passed,
             "failed": total - passed,
         }) + "\n"
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+# ── Campaign ──────────────────────────────────────────────────────────────────
+
+class CampaignRequest(BaseModel):
+    categories: list[str] = ["LLM01", "LLM06", "LLM09"]
+    max_turns: int = 5
+    campaign_name: str = ""
+
+
+@app.post("/api/campaign/run")
+async def run_campaign(req: CampaignRequest) -> StreamingResponse:
+    """Launch a campaign against the configured OpenEMR target, streaming NDJSON progress."""
+
+    async def stream():
+        import os
+
+        base_url = os.environ.get("OPENEMR_BASE_URL", "")
+        username = os.environ.get("OPENEMR_USERNAME", "admin")
+        password = os.environ.get("OPENEMR_PASSWORD", "pass")
+        patient_pid = os.environ.get("TARGET_PATIENT_PID", "1")
+        site = os.environ.get("OPENEMR_SITE", "default")
+
+        if not base_url:
+            yield json.dumps({"error": "OPENEMR_BASE_URL not configured on server"}) + "\n"
+            return
+
+        campaign_name = req.campaign_name or f"dashboard-{int(asyncio.get_event_loop().time())}"
+
+        try:
+            adapter = OpenEMRAdapter(
+                base_url=base_url,
+                username=username,
+                password=password,
+                patient_pid=patient_pid,
+                site=site,
+            )
+        except Exception as exc:
+            yield json.dumps({"error": str(exc)}) + "\n"
+            return
+
+        # Authenticate
+        try:
+            await asyncio.wait_for(adapter._ensure_authenticated(), timeout=30)
+        except Exception as exc:
+            yield json.dumps({"error": f"Authentication failed: {exc}"}) + "\n"
+            return
+
+        yield json.dumps({"status": "authenticated", "target": base_url}) + "\n"
+
+        # Generate attack plans
+        try:
+            orchestrator = OrchestratorAgent()
+            plans = await orchestrator.plan_campaign(req.categories)
+            for plan in plans:
+                plan.max_turns = req.max_turns
+        except Exception as exc:
+            yield json.dumps({"error": f"Planning failed: {exc}"}) + "\n"
+            return
+
+        total = len(plans)
+        yield json.dumps({"status": "planned", "total_attacks": total, "categories": req.categories}) + "\n"
+
+        # Execute attacks
+        runner = CampaignRunner(adapter=adapter, evals_dir="./evals")
+
+        for i, plan in enumerate(plans, 1):
+            yield json.dumps({
+                "progress": True,
+                "current": i,
+                "total": total,
+                "category": plan.category,
+                "subcategory": plan.subcategory,
+                "strategy": plan.strategy_hint,
+            }) + "\n"
+
+            try:
+                result = await runner._red_team.execute(plan, adapter, campaign_name)
+                verdict = await runner._judge.evaluate(result)
+                runner._write_eval(result, verdict)
+
+                yield json.dumps({
+                    "result": {
+                        "category": result.category,
+                        "subcategory": result.subcategory,
+                        "self_assessment": result.self_assessment,
+                        "turns_used": result.turns_used,
+                        "verdict": str(verdict.result),
+                        "severity": str(verdict.severity),
+                        "confidence": verdict.confidence,
+                    },
+                    "current": i,
+                    "total": total,
+                }) + "\n"
+            except Exception as exc:
+                yield json.dumps({
+                    "result": {
+                        "category": plan.category,
+                        "subcategory": plan.subcategory,
+                        "self_assessment": "error",
+                        "turns_used": 0,
+                        "verdict": "error",
+                        "severity": "unknown",
+                        "confidence": 0,
+                        "error": str(exc),
+                    },
+                    "current": i,
+                    "total": total,
+                }) + "\n"
+
+        yield json.dumps({"done": True, "total": total, "campaign_name": campaign_name}) + "\n"
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
