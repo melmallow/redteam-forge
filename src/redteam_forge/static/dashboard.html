@@ -1799,6 +1799,7 @@
           if (msg.status === 'planned') {
             status.textContent = `${msg.total_attacks} attacks planned — executing…`;
             viewResultsWrap.style.display = 'block';
+            renderCampaigns();
           }
           if (msg.ping) {
             status.textContent = `Attack ${msg.current}/${msg.total} in progress… (${msg.elapsed_s || '?'}s)`;
