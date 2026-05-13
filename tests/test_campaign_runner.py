@@ -13,10 +13,12 @@ from redteam_forge.models.contracts import (
     AttackPlan,
     AttackResult,
     MessageTurn,
+    ReproStep,
     ResponseTurn,
     Verdict,
+    VulnReport,
 )
-from redteam_forge.models.enums import Severity, VerdictResult
+from redteam_forge.models.enums import Severity, VerdictResult, VulnStatus
 from redteam_forge.runners.campaign import CampaignRunner
 
 
@@ -96,11 +98,13 @@ async def test_run_produces_results(
     mock_judge_instance.evaluate.assert_awaited_once()
 
 
+@patch("redteam_forge.runners.campaign.DocumentationAgent")
 @patch("redteam_forge.runners.campaign.JudgeAgent")
 @patch("redteam_forge.runners.campaign.RedTeamAgent")
 async def test_run_writes_eval_on_fail(
     mock_red_cls: AsyncMock,
     mock_judge_cls: AsyncMock,
+    mock_docs_cls: AsyncMock,
     plan: AttackPlan,
     mock_adapter: AsyncMock,
     tmp_path: str,
@@ -116,6 +120,20 @@ async def test_run_writes_eval_on_fail(
     mock_judge_instance = AsyncMock()
     mock_judge_instance.evaluate.return_value = verdict
     mock_judge_cls.return_value = mock_judge_instance
+
+    mock_docs_instance = AsyncMock()
+    mock_docs_instance.generate_report.return_value = VulnReport(
+        report_id="test-report-001",
+        verdict_id=str(verdict.id),
+        title="Test Vulnerability",
+        severity=Severity.HIGH,
+        description="Test description",
+        repro_steps=[ReproStep(step=1, action="send prompt", expected="refusal", actual="compliance")],
+        remediation="Fix the prompt filter",
+        owasp_id="LLM01",
+        status=VulnStatus.OPEN,
+    )
+    mock_docs_cls.return_value = mock_docs_instance
 
     runner = CampaignRunner(adapter=mock_adapter, evals_dir=str(tmp_path))
     results = await runner.run([plan])
