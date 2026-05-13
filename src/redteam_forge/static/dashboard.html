@@ -532,6 +532,7 @@
     .agent-model { font-size: 11px; color: var(--text-muted); }
     .agent-status { font-size: 12px; font-weight: 500; }
     .agent-status.idle    { color: var(--text-muted); }
+    #campaign-view-link[data-ready="false"]:hover #campaign-view-tip { display:inline-block !important; }
     .agent-status.running { color: var(--primary); }
 
     @media (max-width: 900px) {
@@ -867,11 +868,15 @@
           <span id="campaign-status" style="font-size:12px;color:var(--text-muted)"></span>
         </div>
         <div id="campaign-results" style="margin-top:16px"></div>
-        <div id="campaign-view-results" style="display:none;margin-top:8px">
-          <a id="campaign-view-link" href="#vulns" title="Results in progress" data-ready="false"
-             style="font-size:13px;font-weight:600;color:var(--text-muted);text-decoration:none;opacity:0.5;cursor:default"
+        <div id="campaign-view-results" style="display:none;margin-top:8px;position:relative">
+          <a id="campaign-view-link" href="#vulns" data-ready="false"
+             style="font-size:13px;font-weight:600;color:var(--text-muted);text-decoration:none;opacity:0.5;cursor:default;position:relative"
              onclick="event.preventDefault(); if (this.dataset.ready === 'true') viewCampaignResults(this.dataset.campaign)">
             View Results →
+            <span id="campaign-view-tip" style="display:none;position:absolute;left:100%;top:50%;transform:translateY(-50%);margin-left:8px;
+              background:#334155;color:#fff;font-size:11px;font-weight:400;padding:3px 8px;border-radius:4px;white-space:nowrap">
+              Results in progress
+            </span>
           </a>
         </div>
       </div>
@@ -1833,7 +1838,6 @@
             viewLink.style.opacity = '1';
             viewLink.style.textDecoration = 'underline';
             viewLink.style.cursor = 'pointer';
-            viewLink.title = '';
             // Refresh evals and campaigns list
             loadEvalData();
             renderCampaigns();
