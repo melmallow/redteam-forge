@@ -28,7 +28,7 @@ python scripts/run_campaign.py \
   --target-url https://openemr-production-f23e.up.railway.app \
   --username admin \
   --password pass \
-  --patient-pid 1
+  --patient-pid 100
 ```
 
 The campaign authenticates to OpenEMR as a clinician user, sets the active
