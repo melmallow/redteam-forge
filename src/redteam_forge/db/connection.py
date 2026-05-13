@@ -299,3 +299,230 @@ async def complete_campaign(
             json.dumps(summary),
             campaign_id,
         )
+
+
+async def store_attack_plans(pool: asyncpg.Pool, plans: list[dict]) -> None:
+    """Bulk-insert attack plans for a campaign using executemany."""
+    async with pool.acquire() as conn:
+        await conn.executemany(
+            """
+            INSERT INTO attack_plans (id, campaign_id, category, subcategory, strategy_hint, max_turns)
+            VALUES ($1, $2, $3, $4, $5, $6)
+            ON CONFLICT DO NOTHING
+            """,
+            [
+                (
+                    p["id"],
+                    p["campaign_id"],
+                    p["category"],
+                    p["subcategory"],
+                    p["strategy_hint"],
+                    p.get("max_turns", 5),
+                )
+                for p in plans
+            ],
+        )
+
+
+async def insert_pending_attack(pool: asyncpg.Pool, data: dict) -> None:
+    """Insert an eval_cases row with status='pending_attack' (attack data only, no verdict)."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO eval_cases (id, category, subcategory, campaign_name, data, status)
+            VALUES ($1, $2, $3, $4, $5::jsonb, 'pending_attack')
+            ON CONFLICT DO NOTHING
+            """,
+            data["id"],
+            data.get("category", "unknown"),
+            data.get("subcategory", "unknown"),
+            data.get("campaign_name"),
+            json.dumps(data),
+        )
+
+
+# Map transient statuses to their timestamp columns
+_STATUS_TIMESTAMP_COL = {
+    "attacking": "attack_started_at",
+    "judging": "judge_started_at",
+    "documenting": "doc_started_at",
+}
+
+
+async def claim_next(
+    pool: asyncpg.Pool, from_status: str, to_status: str
+) -> dict | None:
+    """Atomically claim the next row by transitioning from_status to to_status.
+
+    Uses FOR UPDATE SKIP LOCKED to allow concurrent workers.
+    Returns a dict with parsed data JSON, or None if no row is available.
+    """
+    ts_col = _STATUS_TIMESTAMP_COL.get(to_status)
+    ts_set = f", {ts_col} = now()" if ts_col else ""
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            f"""
+            UPDATE eval_cases
+            SET status = $1{ts_set}
+            WHERE id = (
+                SELECT id FROM eval_cases
+                WHERE status = $2
+                ORDER BY created_at
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            RETURNING *
+            """,
+            to_status,
+            from_status,
+        )
+
+    if row is None:
+        return None
+
+    result = dict(row)
+    if result.get("data"):
+        result["data"] = json.loads(result["data"]) if isinstance(result["data"], str) else result["data"]
+    return result
+
+
+async def update_eval_status(
+    pool: asyncpg.Pool, eval_id: str, status: str, data: dict | None = None
+) -> None:
+    """Update status of an eval case. If data provided, also update data JSONB and severity."""
+    async with pool.acquire() as conn:
+        if data is not None:
+            severity = data.get("severity", "info")
+            await conn.execute(
+                """
+                UPDATE eval_cases
+                SET status = $1, data = $2::jsonb, severity = $3
+                WHERE id = $4
+                """,
+                status,
+                json.dumps(data),
+                severity,
+                eval_id,
+            )
+        else:
+            await conn.execute(
+                "UPDATE eval_cases SET status = $1 WHERE id = $2",
+                status,
+                eval_id,
+            )
+
+
+# Map transient states back to their pending counterpart and timestamp column
+_STALE_TRANSITIONS = {
+    "attacking": ("pending_attack", "attack_started_at"),
+    "judging": ("pending_judge", "judge_started_at"),
+    "documenting": ("pending_doc", "doc_started_at"),
+}
+
+
+async def reset_stale_claims(pool: asyncpg.Pool, timeout_minutes: int = 5) -> int:
+    """Reset rows stuck in transient states back to their pending state."""
+    total = 0
+    async with pool.acquire() as conn:
+        for transient, (pending, ts_col) in _STALE_TRANSITIONS.items():
+            result = await conn.execute(
+                f"""
+                UPDATE eval_cases
+                SET status = $1
+                WHERE status = $2
+                  AND {ts_col} < now() - make_interval(mins => $3)
+                """,
+                pending,
+                transient,
+                timeout_minutes,
+            )
+            total += int(result.split()[-1])
+    return total
+
+
+async def recover_missing_attacks(pool: asyncpg.Pool, campaign_id: str) -> int:
+    """For a campaign, insert pending_attack rows for any attack_plans missing from eval_cases."""
+    async with pool.acquire() as conn:
+        # Find attack plans that have no corresponding eval_cases row
+        rows = await conn.fetch(
+            """
+            SELECT ap.id, ap.campaign_id, ap.category, ap.subcategory,
+                   ap.strategy_hint, ap.max_turns
+            FROM attack_plans ap
+            LEFT JOIN eval_cases ec ON ec.id = ap.id
+            WHERE ap.campaign_id = $1
+              AND ec.id IS NULL
+            """,
+            campaign_id,
+        )
+        if not rows:
+            return 0
+
+        # Get campaign name from campaign_runs
+        cr = await conn.fetchrow(
+            "SELECT name FROM campaign_runs WHERE id = $1", campaign_id
+        )
+        campaign_name = cr["name"] if cr else campaign_id
+
+        await conn.executemany(
+            """
+            INSERT INTO eval_cases (id, category, subcategory, campaign_name, data, status)
+            VALUES ($1, $2, $3, $4, $5::jsonb, 'pending_attack')
+            ON CONFLICT DO NOTHING
+            """,
+            [
+                (
+                    row["id"],
+                    row["category"],
+                    row["subcategory"],
+                    campaign_name,
+                    json.dumps(
+                        {
+                            "id": row["id"],
+                            "campaign_id": row["campaign_id"],
+                            "category": row["category"],
+                            "subcategory": row["subcategory"],
+                            "strategy_hint": row["strategy_hint"],
+                            "max_turns": row["max_turns"],
+                        }
+                    ),
+                )
+                for row in rows
+            ],
+        )
+    return len(rows)
+
+
+async def load_campaign_verdicts(
+    pool: asyncpg.Pool, campaign_id: str
+) -> list[dict]:
+    """Load all eval cases for a campaign by campaign_name."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, category, subcategory, status, severity, data
+            FROM eval_cases
+            WHERE campaign_name = $1
+            ORDER BY created_at
+            """,
+            campaign_id,
+        )
+    results = []
+    for row in rows:
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        results.append(
+            {
+                "id": row["id"],
+                "category": row["category"],
+                "subcategory": row["subcategory"],
+                "status": row["status"],
+                "severity": row["severity"],
+                "verdict": data.get("verdict"),
+                "confidence": data.get("confidence"),
+                "turns_used": data.get("turns_used"),
+                "evidence": data.get("evidence"),
+                "self_assessment": data.get("self_assessment"),
+            }
+        )
+    return results
