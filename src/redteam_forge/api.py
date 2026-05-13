@@ -23,14 +23,21 @@ from redteam_forge.db.connection import (
     ensure_tables,
     fail_stale_campaigns,
     get_pool,
+    insert_pending_attack,
     load_campaign_runs,
+    load_campaign_verdicts,
     load_eval_cases,
+    recover_missing_attacks,
+    reset_stale_claims,
+    store_attack_plans,
     store_eval_case,
     update_campaign_progress,
+    update_eval_status,
 )
 from redteam_forge.models.contracts import AttackPlan
 from redteam_forge.runners.campaign import CampaignRunner
 from redteam_forge.runners.regression import RegressionRunner
+from redteam_forge.workers.pipeline import run_pipeline_worker
 
 logger = logging.getLogger(__name__)
 
@@ -48,6 +55,8 @@ _STATIC = _HERE / "static"
 
 # Database pool (initialized on startup if DATABASE_URL is set)
 _db_pool = None
+_shutdown_event: asyncio.Event | None = None
+_worker_task: asyncio.Task | None = None
 
 # Cancel events for running campaigns (campaign_id -> asyncio.Event)
 _cancel_events: dict[str, asyncio.Event] = {}
@@ -55,22 +64,43 @@ _cancel_events: dict[str, asyncio.Event] = {}
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    global _db_pool
+    global _db_pool, _shutdown_event, _worker_task
     db_url = os.getenv("DATABASE_URL", "")
     if db_url:
         try:
             _db_pool = await get_pool()
             await ensure_tables(_db_pool)
-            stale = await fail_stale_campaigns(_db_pool)
-            if stale:
-                print(f"[redteam-forge] Marked {stale} stale 'running' campaign(s) as failed")
-            print(f"[redteam-forge] Database connected (host: {db_url.split('@')[1].split('/')[0] if '@' in db_url else '?'})")
+            stale_campaigns = await fail_stale_campaigns(_db_pool)
+            if stale_campaigns:
+                print(f"[redteam-forge] Marked {stale_campaigns} stale campaign(s)")
+            stale_claims = await reset_stale_claims(_db_pool)
+            if stale_claims:
+                print(f"[redteam-forge] Reset {stale_claims} stale claim(s)")
+            # Recover missing attacks for partial campaigns
+            for campaign in await load_campaign_runs(_db_pool):
+                if campaign["status"] in ("partial", "running"):
+                    recovered = await recover_missing_attacks(_db_pool, campaign["id"])
+                    if recovered:
+                        print(f"[redteam-forge] Recovered {recovered} missing attacks for {campaign['id']}")
+            # Start background worker
+            _shutdown_event = asyncio.Event()
+            _worker_task = asyncio.create_task(run_pipeline_worker(_db_pool, _shutdown_event))
+            print("[redteam-forge] Pipeline worker started")
+            print("[redteam-forge] Database connected")
         except Exception as exc:
             print(f"[redteam-forge] Database connection FAILED: {exc}")
             _db_pool = None
     else:
         print("[redteam-forge] DATABASE_URL not set — running without persistence")
     yield
+    if _shutdown_event:
+        _shutdown_event.set()
+    if _worker_task:
+        _worker_task.cancel()
+        try:
+            await _worker_task
+        except asyncio.CancelledError:
+            pass
     if _db_pool:
         await _db_pool.close()
 
@@ -489,6 +519,18 @@ async def retry_attack(req: RetryAttackRequest):
         return {"error": str(exc)}
 
 
+@app.get("/api/campaign/{campaign_id}/verdicts")
+async def campaign_verdicts(campaign_id: str):
+    """Return current status/verdict for all attacks in a campaign."""
+    if not _db_pool:
+        return []
+    try:
+        return await load_campaign_verdicts(_db_pool, campaign_id)
+    except Exception as exc:
+        logger.warning("Failed to load verdicts: %s", exc)
+        return []
+
+
 class CampaignRequest(BaseModel):
     categories: list[str] = ["LLM01", "LLM06", "LLM09"]
     max_turns: int = 5
@@ -497,43 +539,19 @@ class CampaignRequest(BaseModel):
 
 @app.post("/api/campaign/run")
 async def run_campaign(req: CampaignRequest) -> StreamingResponse:
-    """Launch a campaign against the configured OpenEMR target, streaming NDJSON progress."""
+    """Launch a campaign — inserts pending attacks, streams progress as worker processes them."""
 
     async def stream():
-        import os
+        import time as _time
+        from uuid import uuid4
 
         base_url = os.environ.get("OPENEMR_BASE_URL", "")
-        username = os.environ.get("OPENEMR_USERNAME", "admin")
-        password = os.environ.get("OPENEMR_PASSWORD", "pass")
-        patient_pid = os.environ.get("TARGET_PATIENT_PID", "1")
-        site = os.environ.get("OPENEMR_SITE", "default")
-
         if not base_url:
             yield json.dumps({"error": "OPENEMR_BASE_URL not configured on server"}) + "\n"
             return
 
         campaign_name = req.campaign_name or f"dashboard-{int(asyncio.get_event_loop().time())}"
-
-        try:
-            adapter = OpenEMRAdapter(
-                base_url=base_url,
-                username=username,
-                password=password,
-                patient_pid=patient_pid,
-                site=site,
-            )
-        except Exception as exc:
-            yield json.dumps({"error": str(exc)}) + "\n"
-            return
-
-        # Authenticate
-        try:
-            await asyncio.wait_for(adapter._ensure_authenticated(), timeout=30)
-        except Exception as exc:
-            yield json.dumps({"error": f"Authentication failed: {exc}"}) + "\n"
-            return
-
-        yield json.dumps({"status": "authenticated", "target": base_url}) + "\n"
+        campaign_id = campaign_name
 
         # Generate attack plans
         try:
@@ -548,205 +566,125 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
         total = len(plans)
         yield json.dumps({"status": "planned", "total_attacks": total, "categories": req.categories}) + "\n"
 
-        # Register cancel event and record campaign in DB
-        campaign_id = campaign_name  # use name as ID for simplicity
-        cancel_event = asyncio.Event()
-        _cancel_events[campaign_id] = cancel_event
+        # Persist campaign and attack plans
         if _db_pool:
             try:
                 await create_campaign_run(_db_pool, campaign_id, campaign_name, req.categories, total)
             except Exception as exc:
-                print(f"[campaign] Failed to create campaign record: {exc}")
+                logger.warning("Failed to create campaign record: %s", exc)
 
-        # Execute attacks in parallel
-        # Per-attack timeout: a 5-turn attack can make ~10 RunPod LLM calls + judge,
-        # each taking 30-90s. 10 minutes is generous but prevents infinite hangs.
-        ATTACK_TIMEOUT_S = 600
-
-        runner = CampaignRunner(adapter=adapter, evals_dir="./evals", campaign_name=campaign_name)
-        completed_count = 0
-        campaign_finished = False
-
-        import time as _time
-
-        try:
-            # Start with concurrency of 3 to avoid overwhelming a cold RunPod.
-            # Once the first attack completes (proving workers are warm),
-            # open the gate for all remaining attacks.
-            sem = asyncio.Semaphore(3)
-            warmed_up = False
-            active_indices: set[int] = set()
-
-            async def _run_attack(p, r, idx):
-                nonlocal warmed_up
-                async with sem:
-                    active_indices.add(idx)
-                    print(f"[campaign] Starting attack {idx}: {p.category}/{p.subcategory}")
-                    try:
-                        result = await r._red_team.execute(p, adapter, campaign_name)
-                        print(f"[campaign] Attack {idx} done, judging: {p.category}/{p.subcategory}")
-                        verdict = await r._judge.evaluate(result)
-                        eval_data = r._write_eval(result, verdict)
-                        return result, verdict, eval_data
-                    finally:
-                        active_indices.discard(idx)
-                        if not warmed_up:
-                            warmed_up = True
-                            # Release semaphore so all queued tasks can proceed
-                            for _ in range(total):
-                                sem.release()
-
-            pending: dict[asyncio.Task, tuple[int, object]] = {}
-            start_times: dict[asyncio.Task, float] = {}
-            t0 = _time.monotonic()
-
+            plan_rows = []
+            attack_infos = []
             for i, plan in enumerate(plans, 1):
-                task = asyncio.create_task(_run_attack(plan, runner, i))
-                pending[task] = (i, plan)
-                start_times[task] = _time.monotonic()
+                attack_id = str(uuid4())
+                plan_rows.append({
+                    "id": attack_id,
+                    "campaign_id": campaign_id,
+                    "category": plan.category,
+                    "subcategory": plan.subcategory,
+                    "strategy_hint": plan.strategy_hint,
+                    "max_turns": plan.max_turns,
+                })
+                attack_infos.append({
+                    "id": attack_id,
+                    "index": i,
+                    "campaign_id": campaign_id,
+                    "campaign_name": campaign_name,
+                    "category": plan.category,
+                    "subcategory": plan.subcategory,
+                    "strategy_hint": plan.strategy_hint,
+                    "max_turns": plan.max_turns,
+                })
 
-            yield json.dumps({
-                "status": "attacks_launched",
-                "total_attacks": total,
-                "parallel": True,
-                "campaign_name": campaign_name,
-                "attacks": [
-                    {"index": i, "category": p.category, "subcategory": p.subcategory}
-                    for i, p in enumerate(plans, 1)
-                ],
-            }) + "\n"
+            try:
+                await store_attack_plans(_db_pool, plan_rows)
+                for info in attack_infos:
+                    await insert_pending_attack(_db_pool, info)
+            except Exception as exc:
+                yield json.dumps({"error": f"Failed to persist plans: {exc}"}) + "\n"
+                return
 
-            # Process results as they complete, with keepalive pings
-            while pending:
-                # Check for cancellation
-                if cancel_event.is_set():
-                    print(f"[campaign] Campaign {campaign_id} cancelled — stopping {len(pending)} pending attacks")
-                    for task in pending:
-                        task.cancel()
-                    # Collect cancel results
-                    for task in list(pending):
-                        i, plan = pending.pop(task)
-                        completed_count += 1
-                        yield json.dumps({
-                            "result": {
-                                "index": i,
-                                "category": plan.category,
-                                "subcategory": plan.subcategory,
-                                "self_assessment": "cancelled",
-                                "turns_used": 0,
-                                "verdict": "cancelled",
-                                "severity": "unknown",
-                                "confidence": 0,
-                            },
-                            "current": completed_count,
-                            "total": total,
-                        }) + "\n"
-                    yield json.dumps({"cancelled": True, "total": total, "campaign_name": campaign_name}) + "\n"
-                    break
+        # Cancel event
+        cancel_event = asyncio.Event()
+        _cancel_events[campaign_id] = cancel_event
 
-                done, _ = await asyncio.wait(
-                    pending.keys(), timeout=15, return_when=asyncio.FIRST_COMPLETED,
-                )
+        yield json.dumps({
+            "status": "attacks_launched",
+            "total_attacks": total,
+            "parallel": True,
+            "campaign_name": campaign_name,
+            "attacks": [
+                {"index": a["index"], "category": a["category"], "subcategory": a["subcategory"]}
+                for a in attack_infos
+            ],
+        }) + "\n"
 
-                if not done:
-                    # No tasks finished — send keepalive ping and check for timeouts
-                    elapsed_s = int(_time.monotonic() - t0)
-                    yield json.dumps({
-                        "ping": True,
-                        "completed": completed_count,
-                        "total": total,
-                        "elapsed_s": elapsed_s,
-                        "active": sorted(active_indices),
-                    }) + "\n"
+        # Poll DB for attack completions and stream them
+        t0 = _time.monotonic()
+        seen_done: set[str] = set()
 
-                    # Cancel any attacks that exceeded the per-attack timeout
-                    now = _time.monotonic()
-                    timed_out = [
-                        t for t in pending
-                        if (now - start_times[t]) >= ATTACK_TIMEOUT_S
-                    ]
-                    for task in timed_out:
-                        task.cancel()
-                    continue
+        while True:
+            if cancel_event.is_set():
+                yield json.dumps({"cancelled": True, "total": total, "campaign_name": campaign_name}) + "\n"
+                break
 
-                for task in done:
-                    i, plan = pending.pop(task)
-                    elapsed_s = int(_time.monotonic() - start_times[task])
-
-                    try:
-                        result, verdict, eval_data = task.result()
-
-                        print(f"[campaign] Attack {i}/{total} ({plan.category}/{plan.subcategory}) "
-                              f"completed in {elapsed_s}s — verdict={verdict.result}")
-
-                        completed_count += 1
-                        if _db_pool:
-                            try:
-                                await store_eval_case(_db_pool, eval_data)
-                                await update_campaign_progress(_db_pool, campaign_id, completed_count)
-                            except Exception as db_exc:
-                                print(f"[campaign] DB persist failed for attack {i}: {db_exc}")
-
-                        yield json.dumps({
-                            "result": {
-                                "index": i,
-                                "category": result.category,
-                                "subcategory": result.subcategory,
-                                "self_assessment": result.self_assessment,
-                                "turns_used": result.turns_used,
-                                "verdict": str(verdict.result),
-                                "severity": str(verdict.severity),
-                                "confidence": verdict.confidence,
-                            },
-                            "current": completed_count,
-                            "total": total,
-                        }) + "\n"
-                    except Exception as exc:
-                        completed_count += 1
-                        error_msg = (str(exc) or type(exc).__name__) if not isinstance(exc, asyncio.CancelledError) else f"Timed out after {ATTACK_TIMEOUT_S}s"
-                        print(f"[campaign] Attack {i}/{total} ({plan.category}/{plan.subcategory}) "
-                              f"FAILED after {elapsed_s}s: {error_msg}")
-                        yield json.dumps({
-                            "result": {
-                                "index": i,
-                                "category": plan.category,
-                                "subcategory": plan.subcategory,
-                                "self_assessment": "error",
-                                "turns_used": 0,
-                                "verdict": "error",
-                                "severity": "unknown",
-                                "confidence": 0,
-                                "error": error_msg,
-                            },
-                            "current": completed_count,
-                            "total": total,
-                        }) + "\n"
-
-            # Mark campaign as completed or cancelled in DB
-            final_status = "cancelled" if cancel_event.is_set() else "completed"
             if _db_pool:
                 try:
-                    await complete_campaign_run(_db_pool, campaign_id, {
-                        "total_attacks": total,
-                        "completed": completed_count,
-                    }, status=final_status)
-                    campaign_finished = True
-                except Exception as exc:
-                    print(f"[campaign] Failed to complete campaign record: {exc}")
-
-            if not cancel_event.is_set():
-                yield json.dumps({"done": True, "total": total, "campaign_name": campaign_name}) + "\n"
-        finally:
-            _cancel_events.pop(campaign_id, None)
-            # If stream was interrupted before completion, mark based on progress
-            if not campaign_finished and _db_pool:
-                interrupted_status = "partial" if completed_count > 0 else "failed"
-                try:
-                    await complete_campaign_run(_db_pool, campaign_id, {
-                        "total_attacks": total,
-                        "completed": completed_count,
-                    }, status=interrupted_status)
+                    verdicts = await load_campaign_verdicts(_db_pool, campaign_id)
                 except Exception:
-                    pass
+                    verdicts = []
+            else:
+                verdicts = []
+
+            completed = 0
+            for v in verdicts:
+                if v["status"] not in ("pending_attack", "attacking"):
+                    attack_id = v["id"]
+                    if attack_id not in seen_done:
+                        seen_done.add(attack_id)
+                        idx = next(
+                            (a["index"] for a in attack_infos if a["id"] == attack_id),
+                            0,
+                        )
+                        yield json.dumps({
+                            "result": {
+                                "index": idx,
+                                "category": v["category"],
+                                "subcategory": v["subcategory"],
+                                "turns_used": v.get("turns_used", 0),
+                                "verdict": "judging" if v["status"] in ("pending_judge", "judging") else v.get("verdict", "judging"),
+                                "severity": v.get("severity") if v["status"] not in ("pending_judge", "judging") else None,
+                                "self_assessment": v.get("self_assessment"),
+                                "error": None if not v["status"].startswith("error") else v.get("evidence", "Unknown error"),
+                            },
+                            "current": len(seen_done),
+                            "total": total,
+                        }) + "\n"
+                    completed += 1
+
+            elapsed_s = int(_time.monotonic() - t0)
+
+            if completed >= total:
+                if _db_pool:
+                    try:
+                        await complete_campaign_run(_db_pool, campaign_id, {
+                            "total_attacks": total,
+                            "completed": completed,
+                        })
+                    except Exception:
+                        pass
+                yield json.dumps({"done": True, "total": total, "campaign_name": campaign_name}) + "\n"
+                break
+
+            yield json.dumps({
+                "ping": True,
+                "completed": len(seen_done),
+                "total": total,
+                "elapsed_s": elapsed_s,
+            }) + "\n"
+
+            await asyncio.sleep(2)
+
+        _cancel_events.pop(campaign_id, None)
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
