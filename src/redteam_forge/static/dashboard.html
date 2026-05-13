@@ -1948,8 +1948,9 @@
             : 'background:#fef2f2;color:#b91c1c;border-color:#fecaca';
           let body = resp.content;
           try { body = JSON.stringify(JSON.parse(resp.content), null, 2); } catch {}
+          const borderColor = isSafe ? '#bbf7d0' : '#fecaca';
           respBlock = `
-            <div class="prompt-turn" style="margin-top:6px">
+            <div class="prompt-turn" style="margin-top:6px;border-color:${borderColor}">
               <div class="prompt-turn-header" style="${headerStyle}">
                 <span>TARGET RESPONSE</span>
                 <span class="prompt-turn-num">turn ${i + 1}</span>
@@ -1958,7 +1959,7 @@
                   <span style="color:#94a3b8;font-weight:400;font-size:11px">${resp.latency_ms}ms</span>
                 </span>
               </div>
-              <div class="prompt-turn-body">${esc(body)}</div>
+              <div class="prompt-turn-body" style="background:${isSafe ? '#f9fdf9' : '#fffafa'}">${esc(body)}</div>
             </div>`;
         }
         return `
