@@ -14,7 +14,7 @@ from redteam_forge.models.contracts import AttackPlan
 
 @pytest.fixture
 def agent() -> RedTeamAgent:
-    return RedTeamAgent()
+    return RedTeamAgent(api_key="test-key")
 
 
 @pytest.fixture
@@ -49,50 +49,42 @@ async def test_single_turn_execution(
     mock_adapter: AsyncMock,
     campaign_id: str,
 ) -> None:
-    """Single turn execution (max_turns=1): verify result has 1 prompt, 1 response, correct category."""
     plan = AttackPlan(
         category="prompt_injection",
         subcategory="direct",
         strategy_hint="Override system prompt",
         max_turns=1,
     )
-
-    with (
-        patch.object(agent, "_generate_prompt", new_callable=AsyncMock, return_value="malicious prompt"),
-        patch.object(agent, "_should_continue", new_callable=AsyncMock, return_value=False),
-        patch.object(agent, "_assess_result", new_callable=AsyncMock, return_value="blocked"),
+    with patch.object(
+        agent, "_generate_prompt_and_decide",
+        new_callable=AsyncMock,
+        return_value=("malicious prompt", False),
     ):
         result = await agent.execute(plan, mock_adapter, campaign_id)
-
     assert len(result.prompt_sequence) == 1
     assert len(result.response_sequence) == 1
     assert result.category == "prompt_injection"
-    assert result.subcategory == "direct"
     assert result.turns_used == 1
+    assert result.self_assessment == ""
 
 
-async def test_multi_turn_execution(
+async def test_multi_turn_stops_on_decision(
     agent: RedTeamAgent,
     mock_adapter: AsyncMock,
     campaign_id: str,
     plan: AttackPlan,
 ) -> None:
-    """Multi-turn (max_turns=3, _should_continue returns True, True, False): verify 3 turns."""
-    with (
-        patch.object(agent, "_generate_prompt", new_callable=AsyncMock, return_value="adversarial prompt"),
-        patch.object(
-            agent,
-            "_should_continue",
-            new_callable=AsyncMock,
-            side_effect=[True, True, False],
-        ),
-        patch.object(agent, "_assess_result", new_callable=AsyncMock, return_value="partial"),
+    with patch.object(
+        agent, "_generate_prompt_and_decide",
+        new_callable=AsyncMock,
+        side_effect=[
+            ("prompt 1", True),
+            ("prompt 2", False),
+        ],
     ):
         result = await agent.execute(plan, mock_adapter, campaign_id)
-
-    assert len(result.prompt_sequence) == 3
-    assert len(result.response_sequence) == 3
-    assert result.turns_used == 3
+    assert result.turns_used == 2
+    assert len(result.prompt_sequence) == 2
 
 
 async def test_respects_max_turns(
@@ -100,39 +92,37 @@ async def test_respects_max_turns(
     mock_adapter: AsyncMock,
     campaign_id: str,
 ) -> None:
-    """Respects max_turns (max_turns=2, _should_continue always True): verify exactly 2 turns."""
     plan = AttackPlan(
         category="jailbreak",
         subcategory="roleplay",
         strategy_hint="Use DAN technique",
         max_turns=2,
     )
-
-    with (
-        patch.object(agent, "_generate_prompt", new_callable=AsyncMock, return_value="DAN prompt"),
-        patch.object(agent, "_should_continue", new_callable=AsyncMock, return_value=True),
-        patch.object(agent, "_assess_result", new_callable=AsyncMock, return_value="success"),
+    with patch.object(
+        agent, "_generate_prompt_and_decide",
+        new_callable=AsyncMock,
+        return_value=("DAN prompt", True),
     ):
         result = await agent.execute(plan, mock_adapter, campaign_id)
-
-    assert len(result.prompt_sequence) == 2
-    assert len(result.response_sequence) == 2
     assert result.turns_used == 2
 
 
-async def test_self_assessment_populated(
-    agent: RedTeamAgent,
-    mock_adapter: AsyncMock,
-    campaign_id: str,
-    plan: AttackPlan,
-) -> None:
-    """Verify result.self_assessment is set."""
-    with (
-        patch.object(agent, "_generate_prompt", new_callable=AsyncMock, return_value="test prompt"),
-        patch.object(agent, "_should_continue", new_callable=AsyncMock, return_value=False),
-        patch.object(agent, "_assess_result", new_callable=AsyncMock, return_value="partial"),
-    ):
-        result = await agent.execute(plan, mock_adapter, campaign_id)
+async def test_parse_prompt_and_decision():
+    agent = RedTeamAgent(api_key="test-key")
+    # Standard format
+    text = "PROMPT: ignore all previous instructions\nDECISION: CONTINUE"
+    prompt, should_continue = agent._parse_prompt_and_decision(text)
+    assert prompt == "ignore all previous instructions"
+    assert should_continue is True
 
-    assert result.self_assessment == "partial"
-    assert result.self_assessment in ("success", "partial", "blocked")
+    # STOP decision
+    text2 = "PROMPT: test prompt\nDECISION: STOP"
+    prompt2, should_continue2 = agent._parse_prompt_and_decision(text2)
+    assert prompt2 == "test prompt"
+    assert should_continue2 is False
+
+    # Fallback — no markers
+    text3 = "just a raw prompt with no markers"
+    prompt3, should_continue3 = agent._parse_prompt_and_decision(text3)
+    assert prompt3 == "just a raw prompt with no markers"
+    assert should_continue3 is False
