@@ -1761,6 +1761,10 @@
           if (msg.status === 'planned') {
             status.textContent = `${msg.total_attacks} attacks planned — executing…`;
           }
+          if (msg.ping) {
+            // Keepalive — ignore
+            continue;
+          }
           if (msg.progress) {
             status.textContent = `Attack ${msg.current}/${msg.total}: ${msg.category}/${msg.subcategory}`;
           }

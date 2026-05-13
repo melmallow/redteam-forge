@@ -440,10 +440,27 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                 "strategy": plan.strategy_hint,
             }) + "\n"
 
+            # Run attack + judge in a task, send keepalive pings to prevent
+            # Railway/proxy from killing the idle streaming connection.
+            async def _run_attack(p, r):
+                result = await r._red_team.execute(p, adapter, campaign_name)
+                verdict = await r._judge.evaluate(result)
+                eval_data = r._write_eval(result, verdict)
+                return result, verdict, eval_data
+
+            task = asyncio.create_task(_run_attack(plan, runner))
+
+            while not task.done():
+                try:
+                    await asyncio.wait_for(asyncio.shield(task), timeout=15)
+                except asyncio.TimeoutError:
+                    # Task still running — send keepalive ping
+                    yield json.dumps({
+                        "ping": True, "current": i, "total": total,
+                    }) + "\n"
+
             try:
-                result = await runner._red_team.execute(plan, adapter, campaign_name)
-                verdict = await runner._judge.evaluate(result)
-                eval_data = runner._write_eval(result, verdict)
+                result, verdict, eval_data = task.result()
 
                 # Persist to database if available
                 if _db_pool:
