@@ -1789,11 +1789,7 @@
     const attacks = window._attackTracker || [];
     if (!attacks.length) return;
 
-    const statusIcon = (a) => {
-      if (a.status === 'done') {
-        const vc = a.verdict === 'fail' ? 'var(--critical)' : a.verdict === 'partial' ? 'var(--partial)' : 'var(--pass)';
-        return `<span style="color:${vc};font-weight:700">${a.verdict.toUpperCase()}</span>`;
-      }
+    const verdictCol = (a) => {
       if (a.status === 'error') return `<span style="display:flex;align-items:center;gap:6px">
         <span style="color:var(--critical);font-weight:700">ERROR</span>
         <button onclick="retryAttack(${a.index})" style="background:none;border:1px solid #e2e8f0;border-radius:4px;cursor:pointer;padding:2px 6px;font-size:12px;color:#64748b;display:flex;align-items:center;gap:3px" title="Retry this attack">↻ Retry</button>
@@ -1801,17 +1797,22 @@
       if (a.status === 'retrying') return '<span class="attack-spinner"></span> <span style="color:#d97706;font-weight:600">Retrying</span>';
       if (a.status === 'cancelled') return '<span style="color:var(--text-muted);font-weight:600">Cancelled</span>';
       if (a.status === 'running') return '<span class="attack-spinner"></span> <span style="color:#2563eb;font-weight:600">Running</span>';
+      if (a.status === 'done' && a.verdict === 'judging') return '<span class="attack-spinner"></span> <span style="color:#7c3aed;font-weight:600">Judging…</span>';
+      if (a.status === 'done' && a.verdict) {
+        const vc = a.verdict === 'fail' ? 'var(--critical)' : a.verdict === 'partial' ? 'var(--partial)' : 'var(--pass)';
+        return `<span style="color:${vc};font-weight:700">${a.verdict.toUpperCase()}</span>`;
+      }
       return '<span style="color:var(--text-muted)">Queued</span>';
     };
 
     const turnsCol = (a) => {
-      if (a.status === 'done' || a.status === 'error') return `${a.turns} turns`;
+      if (a.turns > 0) return `${a.turns} turns`;
       return '';
     };
 
     const rowBg = (a) => {
       if (a.status === 'running' || a.status === 'retrying') return 'background:#eff6ff;';
-      if (a.status === 'done') return '';
+      if (a.status === 'done' && a.verdict === 'judging') return 'background:#f5f3ff;';
       if (a.status === 'error') return 'background:#fef2f2;';
       return '';
     };
@@ -1832,7 +1833,7 @@
             </span>
             <span style="display:flex;align-items:center;gap:8px;flex-shrink:0">
               <span style="font-size:11px;color:var(--text-muted)">${turnsCol(a)}</span>
-              ${statusIcon(a)}
+              ${verdictCol(a)}
             </span>
           </div>
           ${errorRow(a)}
@@ -1885,6 +1886,60 @@
       await fetch(`/api/campaign/${encodeURIComponent(cname)}/cancel`, { method: 'POST' });
     } catch (e) {
       console.error('Cancel failed:', e);
+    }
+  }
+
+  async function pollVerdicts(campaignName) {
+    const resultsDiv = document.getElementById('campaign-results');
+    const status = document.getElementById('campaign-status');
+    let allDone = false;
+    let attempts = 0;
+    const maxAttempts = 120;
+
+    while (!allDone && attempts < maxAttempts) {
+      attempts++;
+      await new Promise(r => setTimeout(r, 3000));
+
+      try {
+        const resp = await fetch(`/api/campaign/${encodeURIComponent(campaignName)}/verdicts`);
+        const verdicts = await resp.json();
+        let pendingCount = 0;
+
+        for (const v of verdicts) {
+          const a = (window._attackTracker || []).find(
+            a => a.category === v.category && a.subcategory === v.subcategory
+          );
+          if (!a) continue;
+
+          if (v.status === 'pending_judge' || v.status === 'judging') {
+            a.verdict = 'judging';
+            pendingCount++;
+          } else if (v.verdict && v.verdict !== 'judging') {
+            a.verdict = v.verdict;
+            a.severity = v.severity;
+          } else if (v.status === 'pending_doc' || v.status === 'documenting' || v.status === 'complete' || v.status === 'judged') {
+            if (v.verdict) a.verdict = v.verdict;
+            if (v.severity) a.severity = v.severity;
+          } else {
+            pendingCount++;
+          }
+
+          if (v.turns_used) a.turns = v.turns_used;
+        }
+
+        _renderAttackTracker(resultsDiv);
+
+        if (pendingCount === 0) {
+          allDone = true;
+          status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — all verdicts in</span>`;
+          loadEvalData();
+          renderCampaigns();
+        } else {
+          status.innerHTML = `<span style="color:#7c3aed;font-weight:600">Judging… ${verdicts.length - pendingCount}/${verdicts.length} verdicts</span>`;
+        }
+      } catch (err) {
+        console.error('Verdict poll failed:', err);
+      }
     }
   }
 
@@ -2021,16 +2076,14 @@
           }
           if (msg.done) {
             const cname = msg.campaign_name || '';
-            status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — ${msg.total} attacks</span>`;
-            // Activate the View Results link
+            status.innerHTML = `<span style="color:#7c3aed;font-weight:600">Attacks complete — judging verdicts…</span>`;
             viewLink.dataset.campaign = cname;
             viewLink.dataset.ready = 'true';
             viewLink.style.color = 'var(--primary)';
             viewLink.style.opacity = '1';
             viewLink.style.textDecoration = 'underline';
             viewLink.style.cursor = 'pointer';
-            // Refresh evals and campaigns list
-            loadEvalData();
+            pollVerdicts(cname);
             renderCampaigns();
           }
         }
