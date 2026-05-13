@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+from datetime import datetime
 
 import asyncpg
 
@@ -67,7 +68,7 @@ async def store_eval_case(pool: asyncpg.Pool, eval_data: dict) -> None:
             eval_data.get("subcategory", "unknown"),
             eval_data.get("severity", "info"),
             eval_data.get("campaign_name"),
-            eval_data.get("discovered_at"),
+            datetime.fromisoformat(eval_data["discovered_at"]) if eval_data.get("discovered_at") else None,
             json.dumps(eval_data),
         )
 
