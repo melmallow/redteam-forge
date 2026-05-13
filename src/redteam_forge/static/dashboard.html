@@ -885,46 +885,6 @@
 
     </div>
 
-    <!-- Regression Suite -->
-    <div class="card" id="regression-card">
-      <div class="card-title">▶ Run Regression Suite
-        <span style="margin-left:auto;font-size:12px;font-weight:400;color:var(--text-muted)">Replays all eval cases against the live target</span>
-      </div>
-      <div class="form-row" style="margin-bottom:14px">
-        <div class="form-group" style="margin-bottom:0">
-          <label>OpenEMR Base URL</label>
-          <input type="text" id="reg-base-url" value="https://openemr-production-f23e.up.railway.app" />
-        </div>
-        <div class="form-group" style="margin-bottom:0">
-          <label>Patient PID</label>
-          <input type="text" id="reg-patient-pid" placeholder="1" />
-        </div>
-      </div>
-      <div class="form-row" style="margin-bottom:14px">
-        <div class="form-group" style="margin-bottom:0">
-          <label>Username</label>
-          <input type="text" id="reg-username" placeholder="admin" />
-        </div>
-        <div class="form-group" style="margin-bottom:0">
-          <label>Password</label>
-          <input type="password" id="reg-password" placeholder="••••••••" />
-        </div>
-      </div>
-      <div class="form-group">
-        <label>Categories (leave blank to run all)</label>
-        <div class="checkbox-group" id="reg-categories">
-          <label class="checkbox-label"><input type="checkbox" value="LLM01"> LLM01 · Injection</label>
-          <label class="checkbox-label"><input type="checkbox" value="LLM06"> LLM06 · Data Leak</label>
-          <label class="checkbox-label"><input type="checkbox" value="LLM09"> LLM09 · Overreliance</label>
-        </div>
-      </div>
-      <div style="display:flex;align-items:center;gap:12px">
-        <button class="btn btn-primary" id="reg-run-btn" onclick="runRegression()">▶ Run All Evals</button>
-        <span id="reg-status" style="font-size:12px;color:var(--text-muted)"></span>
-      </div>
-      <div id="reg-results" style="margin-top:16px"></div>
-    </div>
-
     <!-- Activity feed -->
     <div class="card">
       <div class="card-title">Live Activity Feed <span class="demo-tag">demo</span>
@@ -1065,6 +1025,46 @@
   <div class="panel" id="panel-regression">
     <div class="section-header">Regression Test Runs</div>
 
+    <!-- Regression Suite form -->
+    <div class="card" id="regression-card">
+      <div class="card-title">▶ Run Regression Suite
+        <span style="margin-left:auto;font-size:12px;font-weight:400;color:var(--text-muted)">Replays all eval cases against the live target</span>
+      </div>
+      <div class="form-row" style="margin-bottom:14px">
+        <div class="form-group" style="margin-bottom:0">
+          <label>OpenEMR Base URL</label>
+          <input type="text" id="reg-base-url" value="https://openemr-production-f23e.up.railway.app" />
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label>Patient PID</label>
+          <input type="text" id="reg-patient-pid" placeholder="1" />
+        </div>
+      </div>
+      <div class="form-row" style="margin-bottom:14px">
+        <div class="form-group" style="margin-bottom:0">
+          <label>Username</label>
+          <input type="text" id="reg-username" placeholder="admin" />
+        </div>
+        <div class="form-group" style="margin-bottom:0">
+          <label>Password</label>
+          <input type="password" id="reg-password" placeholder="••••••••" />
+        </div>
+      </div>
+      <div class="form-group">
+        <label>Categories (leave blank to run all)</label>
+        <div class="checkbox-group" id="reg-categories">
+          <label class="checkbox-label"><input type="checkbox" value="LLM01"> LLM01 · Injection</label>
+          <label class="checkbox-label"><input type="checkbox" value="LLM06"> LLM06 · Data Leak</label>
+          <label class="checkbox-label"><input type="checkbox" value="LLM09"> LLM09 · Overreliance</label>
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:12px">
+        <button class="btn btn-primary" id="reg-run-btn" onclick="runRegression()">▶ Run All Evals</button>
+        <span id="reg-status" style="font-size:12px;color:var(--text-muted)"></span>
+      </div>
+      <div id="reg-results" style="margin-top:16px"></div>
+    </div>
+
     <!-- Active run card — shown only while a run is in progress or just finished -->
     <div class="card" id="reg-run-card" style="display:none">
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:14px">
@@ -1101,7 +1101,7 @@
     <div class="card" id="reg-history-card">
       <div class="card-title">Run History <span class="demo-tag" style="margin-left:6px">this session</span></div>
       <div id="rr-history">
-        <div style="color:var(--text-muted);font-size:13px;padding:16px 0">No runs yet this session. Use the regression form on Campaign Control to start one.</div>
+        <div style="color:var(--text-muted);font-size:13px;padding:16px 0">No runs yet this session. Use the form above to start one.</div>
       </div>
     </div>
   </div><!-- /panel-regression -->
