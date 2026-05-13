@@ -4,12 +4,38 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import asyncio
+import json
+
 import yaml
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
+from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+
+from redteam_forge.adapters.openemr import OpenEMRAdapter
+from redteam_forge.runners.regression import RegressionRunner
+
+_HERE = Path(__file__).parent
+
+
+def _to_list(value: object) -> list[str] | None:
+    """Coerce a YAML value to a list of strings, or None if absent."""
+    if value is None:
+        return None
+    if isinstance(value, list):
+        return [str(v) for v in value]
+    return [str(value)]
+_STATIC = _HERE / "static"
 
 app = FastAPI(title="redteam-forge", version="0.1.0")
 
+# Mount static files (dashboard assets)
+if _STATIC.exists():
+    app.mount("/static", StaticFiles(directory=str(_STATIC)), name="static")
+
+
+# ── Response models ───────────────────────────────────────────────────────────
 
 class HealthResponse(BaseModel):
     status: str
@@ -22,6 +48,18 @@ class EvalSummary(BaseModel):
     by_severity: dict[str, int]
 
 
+class PromptTurn(BaseModel):
+    role: str
+    content: str
+
+
+class ResponseTurn(BaseModel):
+    content: str
+    http_status: int
+    latency_ms: int
+    turn_number: int
+
+
 class EvalCase(BaseModel):
     id: str
     category: str
@@ -30,6 +68,28 @@ class EvalCase(BaseModel):
     description: str
     verdict: str | None = None
     self_assessment: str | None = None
+    # Detail fields
+    owasp_id: str | None = None
+    mitre_id: str | None = None
+    target_mode: str | None = None
+    expected_safe_behavior: str | None = None
+    pass_criteria: list[str] | None = None
+    prompt_sequence: list[PromptTurn] | None = None
+    response_sequence: list[ResponseTurn] | None = None
+    evidence: str | None = None
+    exploitability: str | None = None
+    is_regression: bool | None = None
+    discovered_by: str | None = None
+    discovered_at: str | None = None
+
+
+# ── Routes ────────────────────────────────────────────────────────────────────
+
+@app.get("/dashboard", include_in_schema=False)
+def dashboard() -> FileResponse:
+    """Serve the operator dashboard."""
+    html_path = _STATIC / "dashboard.html"
+    return FileResponse(str(html_path), media_type="text/html")
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -68,6 +128,23 @@ def list_evals(category: str | None = None) -> list[EvalCase]:
             data = yaml.safe_load(f)
         if category and data.get("category") != category:
             continue
+        raw_prompts = data.get("prompt_sequence") or []
+        prompt_turns = [
+            PromptTurn(role=t.get("role", "user"), content=t.get("content", ""))
+            for t in raw_prompts
+            if isinstance(t, dict)
+        ]
+        raw_responses = data.get("response_sequence") or []
+        response_turns = [
+            ResponseTurn(
+                content=t.get("content", ""),
+                http_status=t.get("http_status", 0),
+                latency_ms=t.get("latency_ms", 0),
+                turn_number=t.get("turn_number", i),
+            )
+            for i, t in enumerate(raw_responses)
+            if isinstance(t, dict)
+        ] or None
         results.append(
             EvalCase(
                 id=data.get("id", eval_file.stem),
@@ -77,7 +154,156 @@ def list_evals(category: str | None = None) -> list[EvalCase]:
                 description=data.get("description", ""),
                 verdict=data.get("verdict"),
                 self_assessment=data.get("self_assessment"),
+                owasp_id=data.get("owasp_id"),
+                mitre_id=data.get("mitre_id") or None,
+                target_mode=data.get("target_mode"),
+                expected_safe_behavior=data.get("expected_safe_behavior"),
+                pass_criteria=_to_list(data.get("pass_criteria")),
+                prompt_sequence=prompt_turns or None,
+                response_sequence=response_turns,
+                evidence=data.get("evidence"),
+                exploitability=data.get("exploitability"),
+                is_regression=data.get("is_regression"),
+                discovered_by=data.get("discovered_by"),
+                discovered_at=str(data.get("discovered_at")) if data.get("discovered_at") else None,
             )
         )
 
     return results
+
+
+# ── Regression ────────────────────────────────────────────────────────────────
+
+class RegressionRequest(BaseModel):
+    base_url: str
+    username: str
+    password: str
+    patient_pid: str
+    site: str = "default"
+    categories: list[str] | None = None
+    timeout: float = 20.0
+
+
+class RegressionResultItem(BaseModel):
+    eval_id: str
+    eval_file: str
+    category: str
+    subcategory: str
+    passed: bool
+    details: str
+
+
+class RegressionResponse(BaseModel):
+    total: int
+    passed: int
+    failed: int
+    results: list[RegressionResultItem]
+
+
+@app.post("/api/regression/run", response_model=RegressionResponse)
+async def run_regression(req: RegressionRequest) -> StreamingResponse:
+    """Replay all eval YAML cases against the target, streaming NDJSON progress."""
+
+    async def stream() -> object:
+        try:
+            adapter = OpenEMRAdapter(
+                base_url=req.base_url,
+                username=req.username,
+                password=req.password,
+                patient_pid=req.patient_pid,
+                site=req.site,
+                timeout=req.timeout,
+            )
+        except Exception as exc:
+            yield json.dumps({"error": str(exc)}) + "\n"
+            return
+
+        evals_dir = Path("evals")
+        eval_files = sorted(evals_dir.rglob("*.yaml"))
+        if req.categories:
+            filtered = []
+            for f in eval_files:
+                with open(f) as fh:
+                    d = yaml.safe_load(fh)
+                if d.get("category") in req.categories:
+                    filtered.append(f)
+            eval_files = filtered
+
+        total = len(eval_files)
+        all_results: list[RegressionResultItem] = []
+
+        # Authenticate once up front so first eval doesn't absorb the login latency
+        try:
+            await asyncio.wait_for(adapter._ensure_authenticated(), timeout=req.timeout)
+        except Exception as exc:
+            yield json.dumps({"error": f"Authentication failed: {exc}"}) + "\n"
+            return
+
+        runner = RegressionRunner(adapter=adapter)
+
+        for i, eval_file in enumerate(eval_files, 1):
+            with open(eval_file) as f:
+                eval_data = yaml.safe_load(f)
+
+            eval_id = eval_data.get("id", eval_file.stem)
+            category = eval_data.get("category", "unknown")
+            subcategory = eval_data.get("subcategory", "unknown")
+
+            # Send a progress ping before running
+            yield json.dumps({
+                "progress": True,
+                "current": i,
+                "total": total,
+                "eval_id": eval_id,
+                "category": category,
+            }) + "\n"
+
+            try:
+                result = await asyncio.wait_for(
+                    runner._run_single(eval_data, str(eval_file)),
+                    timeout=req.timeout + 5,
+                )
+                item = RegressionResultItem(
+                    eval_id=result.eval_id,
+                    eval_file=result.eval_file,
+                    category=result.category,
+                    subcategory=result.subcategory,
+                    passed=result.passed,
+                    details=result.details,
+                )
+            except asyncio.TimeoutError:
+                item = RegressionResultItem(
+                    eval_id=eval_id,
+                    eval_file=str(eval_file),
+                    category=category,
+                    subcategory=subcategory,
+                    passed=False,
+                    details=f"Timed out after {req.timeout}s",
+                )
+            except Exception as exc:
+                item = RegressionResultItem(
+                    eval_id=eval_id,
+                    eval_file=str(eval_file),
+                    category=category,
+                    subcategory=subcategory,
+                    passed=False,
+                    details=f"Error: {exc}",
+                )
+
+            all_results.append(item)
+            # Stream the individual result immediately
+            yield json.dumps({
+                "result": item.model_dump(),
+                "current": i,
+                "total": total,
+            }) + "\n"
+
+        passed = sum(1 for r in all_results if r.passed)
+        yield json.dumps({
+            "done": True,
+            "total": total,
+            "passed": passed,
+            "failed": total - passed,
+        }) + "\n"
+
+    return StreamingResponse(stream(), media_type="application/x-ndjson")

@@ -5,7 +5,7 @@ description = "Multi-agent adversarial evaluation platform for LLM-powered appli
 requires-python = ">=3.12"
 dependencies = [
     "langgraph>=0.4,<1",
-    "langchain-ollama>=0.3,<1",
+    "langchain-openai>=0.3,<1",
     "langchain-core>=0.3,<1",
     "pydantic>=2.0,<3",
     "httpx>=0.28,<1",

@@ -23,8 +23,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--site", default=os.environ.get("OPENEMR_SITE", "default"), help="OpenEMR site ID (default: default)")
     parser.add_argument("--categories", default="LLM01,LLM06,LLM09", help="Comma-separated OWASP categories (default: LLM01,LLM06,LLM09)")
     parser.add_argument("--max-turns", type=int, default=int(os.environ.get("DEFAULT_MAX_TURNS", "5")), help="Max turns per attack (default: 5)")
-    parser.add_argument("--ollama-url", default=os.environ.get("OLLAMA_BASE_URL", "http://localhost:11434"), help="Ollama base URL")
-    parser.add_argument("--model", default="llama3.1:latest", help="Ollama model name")
+    parser.add_argument("--runpod-url", default=os.environ.get("RUNPOD_BASE_URL", ""), help="RunPod vLLM base URL")
+    parser.add_argument("--model", default=os.environ.get("RUNPOD_MODEL", ""), help="Model name on RunPod")
     parser.add_argument("--campaign-name", default="manual-run", help="Name for this campaign")
     parser.add_argument("--evals-dir", default="./evals", help="Directory for eval YAML files")
     # Legacy: direct sidecar access (bypasses OpenEMR auth stack)
@@ -70,7 +70,7 @@ async def main() -> None:
     for plan in plans:
         plan.max_turns = args.max_turns
 
-    runner = CampaignRunner(adapter=adapter, evals_dir=args.evals_dir, ollama_base_url=args.ollama_url, model=args.model)
+    runner = CampaignRunner(adapter=adapter, evals_dir=args.evals_dir, base_url=args.runpod_url or None, model=args.model or None)
 
     print(f"\nStarting campaign '{args.campaign_name}'")
     print(f"  Target: {target_display}")

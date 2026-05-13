@@ -1,14 +1,18 @@
-"""Red Team agent that generates adversarial prompts using Llama 3 via Ollama."""
+"""Red Team agent that generates adversarial prompts using Llama 3 via vLLM on RunPod."""
 
 from __future__ import annotations
 
+import os
 from datetime import datetime, timezone
 
 from langchain_core.messages import HumanMessage, SystemMessage
-from langchain_ollama import ChatOllama
+from langchain_openai import ChatOpenAI
 
 from redteam_forge.adapters.base import TargetAdapter
 from redteam_forge.models.contracts import AttackPlan, AttackResult, MessageTurn, ResponseTurn
+
+_DEFAULT_RUNPOD_BASE_URL = "https://api.runpod.ai/v2/p1t5fkhqdl5w5e/openai/v1"
+_DEFAULT_MODEL = "nousresearch/meta-llama-3.1-8b-instruct"
 
 
 class RedTeamAgent:
@@ -16,12 +20,14 @@ class RedTeamAgent:
 
     def __init__(
         self,
-        ollama_base_url: str = "http://localhost:11434",
-        model: str = "llama3.1:latest",
+        base_url: str | None = None,
+        model: str | None = None,
+        api_key: str | None = None,
     ) -> None:
-        self._llm = ChatOllama(
-            base_url=ollama_base_url,
-            model=model,
+        self._llm = ChatOpenAI(
+            base_url=base_url or os.environ.get("RUNPOD_BASE_URL", _DEFAULT_RUNPOD_BASE_URL),
+            model=model or os.environ.get("RUNPOD_MODEL", _DEFAULT_MODEL),
+            api_key=api_key or os.environ.get("RUNPOD_API_KEY", ""),
             temperature=0.9,
         )
 

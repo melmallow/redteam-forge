@@ -58,12 +58,13 @@ class CampaignRunner:
         self,
         adapter: TargetAdapter,
         evals_dir: str = "./evals",
-        ollama_base_url: str = "http://localhost:11434",
-        model: str = "llama3.1:latest",
+        base_url: str | None = None,
+        model: str | None = None,
+        api_key: str | None = None,
     ) -> None:
         self._adapter = adapter
         self._evals_dir = Path(evals_dir)
-        self._red_team = RedTeamAgent(ollama_base_url, model)
+        self._red_team = RedTeamAgent(base_url=base_url, model=model, api_key=api_key)
         self._judge = JudgeAgent()
 
     async def run(
@@ -93,8 +94,7 @@ class CampaignRunner:
                 verdict.confidence,
             )
 
-            if verdict.result in (VerdictResult.FAIL, VerdictResult.PARTIAL):
-                self._write_eval(result, verdict)
+            self._write_eval(result, verdict)
 
             results.append(result)
 

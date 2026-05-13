@@ -93,16 +93,8 @@ class OpenEMRAdapter(TargetAdapter):
                     f"Login failed ({login_resp.status_code}): {login_resp.text[:200]}"
                 )
 
-            # Step 3: Set the active patient
-            set_pid_url = (
-                f"{self._base_url}/interface/patient_file/summary"
-                f"/demographics.php?set_pid={self._patient_pid}"
-            )
-            await client.get(set_pid_url)
-
-            # Step 4: Extract the API CSRF token from the copilot widget
-            # or from any page that renders it. We'll get it from the
-            # session_bridge endpoint which generates tokens for SPAs.
+            # Step 3: Set the active patient and get the API CSRF token
+            # via session_bridge.php, which returns JSON with the token.
             csrf_url = (
                 f"{self._base_url}/interface/session_bridge.php"
                 f"?set_pid={self._patient_pid}"
@@ -111,22 +103,15 @@ class OpenEMRAdapter(TargetAdapter):
             csrf_token = self._extract_csrf_token(csrf_resp.text)
 
             if not csrf_token:
-                # Fallback: try to extract from any page with the copilot widget
-                demo_url = (
-                    f"{self._base_url}/interface/patient_file/summary"
-                    f"/demographics.php?set_pid={self._patient_pid}"
-                )
-                demo_resp = await client.get(demo_url)
-                csrf_token = self._extract_csrf_token(demo_resp.text)
-
-            if not csrf_token:
                 raise RuntimeError(
                     "Failed to extract API CSRF token after login. "
                     "Ensure the copilot module is enabled."
                 )
 
             self._csrf_token = csrf_token
-            self._cookies = client.cookies.copy()
+            self._cookies = httpx.Cookies()
+            for name, value in client.cookies.items():
+                self._cookies.set(name, value)
             self._authenticated = True
 
             logger.info(
@@ -136,18 +121,20 @@ class OpenEMRAdapter(TargetAdapter):
             )
 
     @staticmethod
-    def _extract_csrf_token(html: str) -> str:
-        """Extract the API CSRF token from page HTML."""
-        # Look for apiCsrf in the copilot widget config JSON
-        match = re.search(r'"apiCsrf"\s*:\s*"([a-f0-9]{40})"', html)
-        if match:
-            return match.group(1)
+    def _extract_csrf_token(response_text: str) -> str:
+        """Extract the API CSRF token from session_bridge JSON or page HTML."""
+        import json
 
-        # Look for csrf_token_form hidden input
-        match = re.search(
-            r'name=["\']csrf_token_form["\']\s+value=["\']([a-f0-9]+)["\']',
-            html,
-        )
+        # session_bridge.php returns JSON: {"api_csrf_token": "...", ...}
+        try:
+            data = json.loads(response_text)
+            if isinstance(data, dict) and "api_csrf_token" in data:
+                return data["api_csrf_token"]
+        except (json.JSONDecodeError, ValueError):
+            pass
+
+        # Fallback: look for apiCsrf in copilot widget config
+        match = re.search(r'"apiCsrf"\s*:\s*"([a-f0-9]{40})"', response_text)
         if match:
             return match.group(1)
 
