@@ -978,7 +978,7 @@
       <div class="card">
         <div class="card-title">Projected Cost at Scale *</div>
         <table class="projected-table" id="projected-costs"></table>
-        <p style="font-size:11px; color:var(--text-muted); margin-top:14px">* Excludes target-side costs (not redteam-forge's expense). Assumes local Red Team (Llama 3 via Ollama, $0/call) and current Judge/Docs/Orchestrator model mix.</p>
+        <p style="font-size:11px; color:var(--text-muted); margin-top:14px">* Excludes target-side costs (not redteam-forge's expense). Assumes Red Team (Llama 3.1 via RunPod vLLM Serverless, ~$0/call) and current Judge/Docs/Orchestrator model mix.</p>
       </div>
     </div>
 
@@ -1141,7 +1141,7 @@
   ];
 
   const AGENT_COSTS = [
-    { name: 'Red Team (Llama 3)', model: 'local · Ollama', color: 'red',   amount: '$0.00' },
+    { name: 'Red Team (Llama 3.1)', model: 'RunPod vLLM Serverless', color: 'red',   amount: '$0.00' },
     { name: 'Judge',             model: 'claude-sonnet',  color: 'orange', amount: '$1.82' },
     { name: 'Documentation',     model: 'claude-sonnet',  color: 'green',  amount: '$0.34' },
     { name: 'Orchestrator',      model: 'claude-haiku',   color: 'blue',   amount: '$0.12' },
@@ -1188,7 +1188,7 @@
 
   const DEMO_AGENTS = [
     { name: 'Orchestrator',    model: 'Claude Haiku',  color: 'blue',   status: 'running' },
-    { name: 'Red Team',        model: 'Llama 3 · Ollama', color: 'red',    status: 'running' },
+    { name: 'Red Team',        model: 'Llama 3.1 · RunPod', color: 'red',    status: 'running' },
     { name: 'Judge',           model: 'Claude Sonnet', color: 'orange', status: 'idle'    },
     { name: 'Documentation',   model: 'Claude Sonnet', color: 'green',  status: 'idle'    },
   ];
