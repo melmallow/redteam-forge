@@ -39,7 +39,11 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
                 campaign_name   TEXT,
                 discovered_at   TIMESTAMPTZ,
                 data            JSONB NOT NULL,
-                created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+                created_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+                status          TEXT NOT NULL DEFAULT 'complete',
+                attack_started_at  TIMESTAMPTZ,
+                judge_started_at   TIMESTAMPTZ,
+                doc_started_at     TIMESTAMPTZ
             )
         """)
         await conn.execute("""
@@ -47,6 +51,23 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
         """)
         await conn.execute("""
             CREATE INDEX IF NOT EXISTS idx_eval_cases_campaign ON eval_cases(campaign_name)
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_eval_cases_status ON eval_cases(status)
+        """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS attack_plans (
+                id              TEXT PRIMARY KEY,
+                campaign_id     TEXT NOT NULL,
+                category        TEXT NOT NULL,
+                subcategory     TEXT NOT NULL,
+                strategy_hint   TEXT NOT NULL,
+                max_turns       INT NOT NULL DEFAULT 5,
+                created_at      TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_attack_plans_campaign ON attack_plans(campaign_id)
         """)
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS campaign_runs (
