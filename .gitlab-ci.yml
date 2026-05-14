@@ -26,7 +26,6 @@ confirm-target:
 
 redteam-scan:
   stage: redteam-scan
-  <<: *rules-common
   variables:
     SCAN_MODE: "fast"
   script:
@@ -53,6 +52,7 @@ evaluate-findings:
   artifacts:
     paths:
       - reports/findings.json
+      - reports/findings_gl_sast.json
     reports:
       sast: reports/findings_gl_sast.json
   needs:
@@ -76,6 +76,7 @@ severity-gate:
   script:
     - python scripts/cicd/gate.py --findings ./reports/findings.json --block-on critical --warn-on high,medium,low
   needs:
+    - evaluate-findings
     - report-findings
 
 security-override:
@@ -86,6 +87,7 @@ security-override:
     - echo "Critical finding override acknowledged by $GITLAB_USER_LOGIN"
     - python scripts/cicd/log_override.py --reviewer $GITLAB_USER_LOGIN --findings ./reports/findings.json
   needs:
+    - evaluate-findings
     - severity-gate
 
 nightly-adversarial:
