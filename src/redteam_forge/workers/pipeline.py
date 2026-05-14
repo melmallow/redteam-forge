@@ -23,9 +23,13 @@ from redteam_forge.agents.red_team import RedTeamAgent
 from redteam_forge.db.connection import (
     claim_next,
     insert_pipeline_event,
+    pause_campaign,
+    skip_pending_attacks,
     store_vulnerability_report,
+    update_campaign_spend,
     update_eval_status,
 )
+from redteam_forge.workers.circuit_breaker import check_campaign_health
 from redteam_forge.models.contracts import (
     AttackPlan,
     AttackResult,
@@ -128,6 +132,31 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
                                     detail={"verdict": verdict.result.value, "severity": verdict.severity.value,
                                             "confidence": verdict.confidence, "next_status": next_status})
         logger.info("Judge verdict for %s: %s → %s", row_id, verdict.result.value, next_status)
+
+        # --- Circuit breaker check ---
+        # Calculate cumulative spend and update DB
+        total_usd = 0.0
+        for agent_usage in usage.values():
+            if isinstance(agent_usage, dict):
+                total_usd += float(agent_usage.get("usd", 0.0) if isinstance(agent_usage, dict) else 0.0)
+        await update_campaign_spend(pool, campaign_id, total_usd)
+
+        # Check campaign health
+        health = await check_campaign_health(pool, campaign_id)
+        if not health.ok:
+            logger.warning("Circuit breaker tripped for %s: %s", campaign_id, health.reason)
+            await pause_campaign(pool, campaign_id, health.reason)
+            skipped = await skip_pending_attacks(pool, campaign_id)
+            await insert_pipeline_event(
+                pool, campaign_id, "circuit_breaker", "trip",
+                detail={
+                    "reason": health.reason,
+                    "total_spent": health.total_spent,
+                    "signal_count": health.signal_count,
+                    "consecutive_pass": health.consecutive_pass,
+                    "skipped_attacks": skipped,
+                },
+            )
     except Exception:
         logger.exception("Judge failed for %s", row_id)
         await insert_pipeline_event(pool, campaign_id, "judge", "fail",
