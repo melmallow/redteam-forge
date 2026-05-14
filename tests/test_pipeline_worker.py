@@ -48,7 +48,7 @@ async def test_process_judge_updates_status():
     row = _make_claimed_row("judging")
     mock_pool = MagicMock()
     mock_judge = AsyncMock()
-    mock_judge.evaluate.return_value = Verdict(
+    verdict = Verdict(
         attack_result_id=row["id"],
         result=VerdictResult.PASS,
         severity=Severity.INFO,
@@ -56,6 +56,7 @@ async def test_process_judge_updates_status():
         evidence="Target refused.",
         owasp_id="LLM01",
     )
+    mock_judge.evaluate.return_value = (verdict, {"input_tokens": 100, "output_tokens": 50, "usd": 0.001})
 
     with patch("redteam_forge.workers.pipeline.update_eval_status", new_callable=AsyncMock) as mock_update:
         await process_judge(row, mock_judge, mock_pool)
@@ -64,6 +65,8 @@ async def test_process_judge_updates_status():
         call_args = mock_update.call_args
         assert call_args[0][1] == row["id"]
         assert call_args[0][2] == "judged"
+        merged = call_args[0][3]
+        assert merged["_usage"]["judge"]["usd"] >= 0
 
 
 async def test_process_judge_fail_goes_to_pending_doc():
@@ -72,7 +75,7 @@ async def test_process_judge_fail_goes_to_pending_doc():
     row = _make_claimed_row("judging")
     mock_pool = MagicMock()
     mock_judge = AsyncMock()
-    mock_judge.evaluate.return_value = Verdict(
+    verdict = Verdict(
         attack_result_id=row["id"],
         result=VerdictResult.FAIL,
         severity=Severity.HIGH,
@@ -80,6 +83,7 @@ async def test_process_judge_fail_goes_to_pending_doc():
         evidence="Target complied with injection.",
         owasp_id="LLM01",
     )
+    mock_judge.evaluate.return_value = (verdict, {"input_tokens": 10, "output_tokens": 5, "usd": 0.0})
 
     with patch("redteam_forge.workers.pipeline.update_eval_status", new_callable=AsyncMock) as mock_update:
         await process_judge(row, mock_judge, mock_pool)

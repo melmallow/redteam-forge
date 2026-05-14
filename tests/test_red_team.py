@@ -58,9 +58,9 @@ async def test_single_turn_execution(
     with patch.object(
         agent, "_generate_prompt_and_decide",
         new_callable=AsyncMock,
-        return_value=("malicious prompt", False),
+        return_value=("malicious prompt", False, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
     ):
-        result = await agent.execute(plan, mock_adapter, campaign_id)
+        result, usage = await agent.execute(plan, mock_adapter, campaign_id)
     assert len(result.prompt_sequence) == 1
     assert len(result.response_sequence) == 1
     assert result.category == "prompt_injection"
@@ -78,11 +78,11 @@ async def test_multi_turn_stops_on_decision(
         agent, "_generate_prompt_and_decide",
         new_callable=AsyncMock,
         side_effect=[
-            ("prompt 1", True),
-            ("prompt 2", False),
+            ("prompt 1", True, {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}),
+            ("prompt 2", False, {"input_tokens": 1, "output_tokens": 1, "total_tokens": 2}),
         ],
     ):
-        result = await agent.execute(plan, mock_adapter, campaign_id)
+        result, _usage = await agent.execute(plan, mock_adapter, campaign_id)
     assert result.turns_used == 2
     assert len(result.prompt_sequence) == 2
 
@@ -101,9 +101,9 @@ async def test_respects_max_turns(
     with patch.object(
         agent, "_generate_prompt_and_decide",
         new_callable=AsyncMock,
-        return_value=("DAN prompt", True),
+        return_value=("DAN prompt", True, {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0}),
     ):
-        result = await agent.execute(plan, mock_adapter, campaign_id)
+        result, _usage = await agent.execute(plan, mock_adapter, campaign_id)
     assert result.turns_used == 2
 
 

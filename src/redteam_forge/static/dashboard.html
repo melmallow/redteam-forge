@@ -804,6 +804,7 @@
     <div class="nav-tab" data-panel="regression" id="tab-regression">Test Runs</div>
   </div>
   <div class="nav-right">
+    <a class="nav-link" href="/logout">Log out</a>
     <a class="nav-link" href="/docs" target="_blank">API docs</a>
     <a class="nav-link" href="/health" target="_blank">Health</a>
     <div class="status-pill">
@@ -1000,15 +1001,23 @@
   <div class="panel" id="panel-costs">
     <div class="section-header">Cost Analysis</div>
 
+    <div class="filter-bar" style="margin-bottom:14px">
+      <label for="costs-campaign-filter" style="font-size:12px;color:var(--text-muted);margin-right:8px">Campaign scope</label>
+      <select id="costs-campaign-filter" onchange="loadCostSummary()" style="min-width:280px">
+        <option value="">All campaigns (recorded usage)</option>
+      </select>
+      <span id="costs-sample-note" style="font-size:11px;color:var(--text-muted);margin-left:12px"></span>
+    </div>
+
     <div class="two-col">
       <div class="card">
-        <div class="card-title">Cost per Agent · Current Campaign <span class="demo-tag">demo</span></div>
+        <div class="card-title">Cost per Agent <span class="demo-tag" id="costs-live-tag" style="display:none">live</span><span class="demo-tag" id="costs-demo-tag">demo</span></div>
         <div id="agent-costs"></div>
       </div>
       <div class="card">
         <div class="card-title">Projected Cost at Scale *</div>
         <table class="projected-table" id="projected-costs"></table>
-        <p style="font-size:11px; color:var(--text-muted); margin-top:14px">* Excludes target-side costs (not redteam-forge's expense). Assumes Red Team (Llama 3.1 via RunPod vLLM Serverless, ~$0/call) and current Judge/Docs/Orchestrator model mix.</p>
+        <p id="costs-footnote" style="font-size:11px; color:var(--text-muted); margin-top:14px">* Excludes target-side costs (not redteam-forge's expense). Assumes Red Team (Llama 3.1 via RunPod vLLM Serverless, ~$0/call) and current Judge/Docs/Orchestrator model mix.</p>
       </div>
     </div>
 
@@ -1226,12 +1235,19 @@
   // ── State ───────────────────────────────────────────────────────
   let allEvals = [];
   let evalSummary = null;
+  let costSummary = null;
   let lastRegressionResults = null; // persists across refreshes
   let regressionHistory = [];       // session-level run history
 
   // ── API helpers ─────────────────────────────────────────────────
-  async function apiFetch(path) {
-    const r = await fetch(BASE + path);
+  const fetchOpts = { credentials: 'same-origin' };
+
+  async function apiFetch(path, opts = {}) {
+    const r = await fetch(BASE + path, { ...fetchOpts, ...opts });
+    if (r.status === 401) {
+      window.location.href = '/login';
+      throw new Error('unauthorized');
+    }
     if (!r.ok) throw new Error(r.status);
     return r.json();
   }
@@ -1246,6 +1262,10 @@
     if (panel) panel.classList.add('active');
     if (pushState) {
       history.pushState({ panel: panelName }, '', '#' + panelName);
+    }
+    if (panelName === 'costs') {
+      populateCostCampaignFilter();
+      loadCostSummary();
     }
   }
 
@@ -1277,9 +1297,10 @@
     renderDemoAgents();
     renderCampaigns();
     renderDemoReview();
-    renderAgentCosts();
-    renderProjectedCosts();
     await loadEvalData(); // also calls renderActivityFeed
+    await populateCostCampaignFilter();
+    await loadCostSummary();
+    updateStats();
   }
 
   // ── Health check ─────────────────────────────────────────────────
@@ -1312,6 +1333,10 @@
     renderEvalStats();
     renderActivityFeed(allEvals);
     renderRegressionResults(); // re-render from cache so refreshes don't wipe results
+    if (document.getElementById('panel-costs')?.classList.contains('active')) {
+      await loadCostSummary();
+      updateStats();
+    }
   }
 
   // ── Stats row ─────────────────────────────────────────────────────
@@ -1336,9 +1361,15 @@
     document.getElementById('stat-coverage').textContent = coveragePct + '%';
     document.getElementById('stat-coverage-sub').textContent = `${coveredCats} of 10 OWASP categories`;
 
-    // Budget: demo
-    document.getElementById('stat-budget').textContent = '$1.47';
-    document.getElementById('stat-budget-sub').textContent = 'of $5.00 remaining';
+    // Budget: from cost API when available
+    if (costSummary && costSummary.has_data) {
+      document.getElementById('stat-budget').textContent = '$' + Number(costSummary.total_usd).toFixed(2);
+      document.getElementById('stat-budget-sub').textContent =
+        `across ${costSummary.attacks_sampled} attack(s) · see Cost Analysis`;
+    } else {
+      document.getElementById('stat-budget').textContent = '$1.47';
+      document.getElementById('stat-budget-sub').textContent = 'of $5.00 remaining';
+    }
   }
 
   // ── Heatmap ───────────────────────────────────────────────────────
@@ -1548,15 +1579,88 @@
     rows.forEach(e => { window._evalById[e.id] = e; });
   }
 
-  // ── Agent costs (demo) ────────────────────────────────────────────
+  async function populateCostCampaignFilter() {
+    const sel = document.getElementById('costs-campaign-filter');
+    if (!sel) return;
+    const prev = sel.value;
+    const escAttr = (s) => String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;');
+    let camps = [];
+    try { camps = await apiFetch('/api/campaigns'); } catch (e) { /* ignore */ }
+    const opts = ['<option value="">All campaigns (recorded usage)</option>'];
+    for (const c of camps) {
+      const name = c.name || '';
+      opts.push(`<option value="${escAttr(name)}">${esc(name)}</option>`);
+    }
+    sel.innerHTML = opts.join('');
+    const match = [...sel.options].some(o => o.value === prev);
+    if (match) sel.value = prev;
+  }
+
+  async function loadCostSummary() {
+    const sel = document.getElementById('costs-campaign-filter');
+    const campaign = sel && sel.value ? sel.value : '';
+    const q = campaign ? ('?campaign_name=' + encodeURIComponent(campaign)) : '';
+    try {
+      costSummary = await apiFetch('/api/costs/summary' + q);
+    } catch (e) {
+      costSummary = null;
+    }
+    renderAgentCosts();
+    renderProjectedCosts();
+    const note = document.getElementById('costs-sample-note');
+    if (note) {
+      if (costSummary && costSummary.has_data && costSummary.attacks_sampled) {
+        note.textContent = `Based on ${costSummary.attacks_sampled} attack(s) with usage on record.`;
+      } else {
+        note.textContent = '';
+      }
+    }
+    const fn = document.getElementById('costs-footnote');
+    if (fn) {
+      if (costSummary && costSummary.has_data && costSummary.pricing_note) {
+        fn.textContent = '* ' + costSummary.pricing_note;
+      } else {
+        fn.textContent = '* Excludes target-side costs (not redteam-forge expense). Demo figures shown when the API has no recorded usage yet.';
+      }
+    }
+    const live = document.getElementById('costs-live-tag');
+    const demo = document.getElementById('costs-demo-tag');
+    if (live && demo) {
+      const isLive = costSummary && costSummary.has_data;
+      live.style.display = isLive ? '' : 'none';
+      demo.style.display = isLive ? 'none' : '';
+    }
+  }
+
   function renderAgentCosts() {
-    const total = AGENT_COSTS.reduce((s, a) => s + parseFloat(a.amount.replace('$','')), 0);
+    let rows;
+    let total;
+    if (costSummary && costSummary.has_data && costSummary.agents && costSummary.agents.length) {
+      rows = costSummary.agents.map(a => ({
+        name: a.label,
+        model: a.model,
+        color: a.color,
+        amount: '$' + Number(a.usd).toFixed(2),
+        tokens: (a.input_tokens || 0) + (a.output_tokens || 0),
+      }));
+      total = Number(costSummary.total_usd);
+    } else {
+      rows = AGENT_COSTS.map(a => ({
+        name: a.name,
+        model: a.model,
+        color: a.color,
+        amount: a.amount,
+        tokens: null,
+      }));
+      total = AGENT_COSTS.reduce((s, a) => s + parseFloat(a.amount.replace('$', '')), 0);
+    }
     document.getElementById('agent-costs').innerHTML = `
-      ${AGENT_COSTS.map(a => `<div class="cost-row">
+      ${rows.map(a => `<div class="cost-row">
         <div>
           <span class="agent-dot ${a.color}" style="display:inline-block;margin-right:8px"></span>
           <span class="cost-agent">${a.name}</span>
           <span class="cost-model" style="display:inline;margin-left:6px;font-size:11px;color:var(--text-muted)">${a.model}</span>
+          ${a.tokens != null ? `<span style="display:block;font-size:10px;color:var(--text-muted);margin-top:2px">${a.tokens.toLocaleString()} tokens</span>` : ''}
         </div>
         <div class="cost-amount">${a.amount}</div>
       </div>`).join('')}
@@ -1567,9 +1671,17 @@
   }
 
   function renderProjectedCosts() {
-    document.getElementById('projected-costs').innerHTML = PROJECTED_COSTS.map(r =>
-      `<tr><td>${r.label}</td><td>${r.cost}</td></tr>`
-    ).join('');
+    let body;
+    if (costSummary && costSummary.has_data && costSummary.projected && costSummary.projected.length) {
+      body = costSummary.projected.map(p =>
+        `<tr><td>${esc(p.label)}</td><td>$${Number(p.cost_usd).toFixed(2)}</td></tr>`
+      ).join('');
+    } else {
+      body = PROJECTED_COSTS.map(r =>
+        `<tr><td>${r.label}</td><td>${r.cost}</td></tr>`
+      ).join('');
+    }
+    document.getElementById('projected-costs').innerHTML = body;
   }
 
   // ── Eval stats card ───────────────────────────────────────────────
@@ -1856,8 +1968,13 @@
       const resp = await fetch('/api/campaign/retry-attack', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({ campaign_name: cname, category: a.category, subcategory: a.subcategory }),
       });
+      if (resp.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
       const data = await resp.json();
       if (data.error) {
         a.status = 'error';
@@ -1883,7 +2000,7 @@
     btn.disabled = true;
     btn.textContent = 'Cancelling…';
     try {
-      await fetch(`/api/campaign/${encodeURIComponent(cname)}/cancel`, { method: 'POST' });
+      await fetch(`/api/campaign/${encodeURIComponent(cname)}/cancel`, { method: 'POST', credentials: 'same-origin' });
     } catch (e) {
       console.error('Cancel failed:', e);
     }
@@ -1901,7 +2018,11 @@
       await new Promise(r => setTimeout(r, 3000));
 
       try {
-        const resp = await fetch(`/api/campaign/${encodeURIComponent(campaignName)}/verdicts`);
+        const resp = await fetch(`/api/campaign/${encodeURIComponent(campaignName)}/verdicts`, fetchOpts);
+        if (resp.status === 401) {
+          window.location.href = '/login';
+          return;
+        }
         const verdicts = await resp.json();
         let pendingCount = 0;
 
@@ -1911,15 +2032,19 @@
           );
           if (!a) continue;
 
-          if (v.status === 'pending_judge' || v.status === 'judging') {
+          if (v.status === 'pending_attack' || v.status === 'attacking') {
+            pendingCount++;
+          } else if (v.status === 'pending_judge' || v.status === 'judging') {
+            a.status = 'done';
             a.verdict = 'judging';
             pendingCount++;
-          } else if (v.verdict && v.verdict !== 'judging') {
-            a.verdict = v.verdict;
-            a.severity = v.severity;
           } else if (v.status === 'pending_doc' || v.status === 'documenting' || v.status === 'complete' || v.status === 'judged') {
-            if (v.verdict) a.verdict = v.verdict;
+            a.status = 'done';
+            if (v.verdict) a.verdict = typeof v.verdict === 'object' ? v.verdict.result : v.verdict;
             if (v.severity) a.severity = v.severity;
+          } else if (v.status && v.status.startsWith('error')) {
+            a.status = 'error';
+            a.error = v.evidence || 'Unknown error';
           } else {
             pendingCount++;
           }
@@ -1967,8 +2092,14 @@
       const resp = await fetch('/api/campaign/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify({ categories: cats, max_turns: maxTurns, campaign_name: name }),
       });
+
+      if (resp.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
 
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -2009,7 +2140,7 @@
             // Build attack tracker — first 3 start running immediately (server semaphore)
             window._attackTracker = (msg.attacks || []).map((a, idx) => ({
               index: a.index, category: a.category, subcategory: a.subcategory,
-              status: idx < 3 ? 'running' : 'pending', verdict: null, turns: 0,
+              status: 'running', verdict: null, turns: 0,
             }));
             _renderAttackTracker(resultsDiv);
             status.textContent = `${msg.total_attacks} attacks running in parallel…`;
@@ -2038,7 +2169,7 @@
           if (msg.result) {
             results.push(msg.result);
             // Update tracker for this attack
-            if (window._attackTracker && msg.result.index) {
+            if (window._attackTracker && msg.result.index != null) {
               const a = window._attackTracker.find(a => a.index === msg.result.index);
               if (a) {
                 a.status = msg.result.verdict === 'error' ? 'error' : 'done';
@@ -2531,8 +2662,14 @@
       const res = await fetch(BASE + '/api/regression/run', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        credentials: 'same-origin',
         body: JSON.stringify(body),
       });
+
+      if (res.status === 401) {
+        window.location.href = '/login';
+        return;
+      }
 
       if (!res.ok) {
         const err = await res.json().catch(() => ({ detail: res.statusText }));

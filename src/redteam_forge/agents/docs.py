@@ -23,6 +23,7 @@ from redteam_forge.models.contracts import (
     VulnReport,
 )
 from redteam_forge.models.enums import Severity
+from redteam_forge.usage_cost import anthropic_spend_usd, extract_usage_counts, spend_dict
 
 logger = logging.getLogger(__name__)
 
@@ -60,12 +61,8 @@ class DocumentationAgent:
         self,
         attack_result: AttackResult,
         verdict: Verdict,
-    ) -> VulnReport:
-        """Generate a structured vulnerability report from a confirmed exploit.
-
-        Only called on FAIL verdicts. Critical/High severity reports set
-        requires_approval=True before publishing.
-        """
+    ) -> tuple[VulnReport, dict]:
+        """Generate report; returns ``(report, usage)`` for cost accounting."""
         DocumentationAgent._counter += 1
         year = datetime.now(tz=timezone.utc).year
         report_id = f"AF-{year}-{DocumentationAgent._counter:03d}"
@@ -103,6 +100,10 @@ class DocumentationAgent:
 
         response = await self._llm.ainvoke(messages)
         data = self._parse_json(str(response.content))
+        counts = extract_usage_counts(response)
+        inp, out = counts["input_tokens"], counts["output_tokens"]
+        usd = anthropic_spend_usd(inp, out)
+        usage = spend_dict(inp, out, usd)
 
         # Build structured repro steps from actual transcript
         repro_steps = [
@@ -150,7 +151,7 @@ class DocumentationAgent:
         else:
             logger.info("Report %s auto-published (severity=%s)", report_id, verdict.severity.value)
 
-        return report
+        return report, usage
 
     @staticmethod
     def _parse_json(content: str) -> dict:

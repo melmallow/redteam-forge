@@ -92,8 +92,8 @@ class CampaignRunner:
                 plan.strategy_hint,
             )
 
-            result = await self._red_team.execute(plan, self._adapter, campaign_id)
-            verdict = await self._judge.evaluate(result)
+            result, _attack_usage = await self._red_team.execute(plan, self._adapter, campaign_id)
+            verdict, _judge_usage = await self._judge.evaluate(result)
 
             logger.info(
                 "Verdict: result=%s severity=%s confidence=%.2f",
@@ -111,7 +111,7 @@ class CampaignRunner:
                     result.category,
                     result.subcategory,
                 )
-                report = await self._docs.generate_report(result, verdict)
+                report, _doc_usage = await self._docs.generate_report(result, verdict)
                 self._write_vuln_report(report)
 
             results.append(result)

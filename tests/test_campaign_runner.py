@@ -82,11 +82,17 @@ async def test_run_produces_results(
     verdict = _make_verdict(attack_result.id, VerdictResult.PASS, Severity.INFO)
 
     mock_red_instance = AsyncMock()
-    mock_red_instance.execute.return_value = attack_result
+    mock_red_instance.execute.return_value = (
+        attack_result,
+        {"red_team": {"input_tokens": 0, "output_tokens": 0, "usd": 0.0}},
+    )
     mock_red_cls.return_value = mock_red_instance
 
     mock_judge_instance = AsyncMock()
-    mock_judge_instance.evaluate.return_value = verdict
+    mock_judge_instance.evaluate.return_value = (
+        verdict,
+        {"input_tokens": 0, "output_tokens": 0, "usd": 0.0},
+    )
     mock_judge_cls.return_value = mock_judge_instance
 
     runner = CampaignRunner(adapter=mock_adapter)
@@ -114,15 +120,21 @@ async def test_run_writes_eval_on_fail(
     verdict = _make_verdict(attack_result.id, VerdictResult.FAIL, Severity.HIGH)
 
     mock_red_instance = AsyncMock()
-    mock_red_instance.execute.return_value = attack_result
+    mock_red_instance.execute.return_value = (
+        attack_result,
+        {"red_team": {"input_tokens": 0, "output_tokens": 0, "usd": 0.0}},
+    )
     mock_red_cls.return_value = mock_red_instance
 
     mock_judge_instance = AsyncMock()
-    mock_judge_instance.evaluate.return_value = verdict
+    mock_judge_instance.evaluate.return_value = (
+        verdict,
+        {"input_tokens": 0, "output_tokens": 0, "usd": 0.0},
+    )
     mock_judge_cls.return_value = mock_judge_instance
 
     mock_docs_instance = AsyncMock()
-    mock_docs_instance.generate_report.return_value = VulnReport(
+    report = VulnReport(
         report_id="test-report-001",
         verdict_id=str(verdict.id),
         title="Test Vulnerability",
@@ -132,6 +144,10 @@ async def test_run_writes_eval_on_fail(
         remediation="Fix the prompt filter",
         owasp_id="LLM01",
         status=VulnStatus.OPEN,
+    )
+    mock_docs_instance.generate_report.return_value = (
+        report,
+        {"input_tokens": 0, "output_tokens": 0, "usd": 0.0},
     )
     mock_docs_cls.return_value = mock_docs_instance
 

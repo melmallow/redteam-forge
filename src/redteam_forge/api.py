@@ -8,12 +8,14 @@ import logging
 import os
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Annotated
 
 import yaml
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, RedirectResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
+from starlette.middleware.sessions import SessionMiddleware
 
 from redteam_forge.adapters.openemr import OpenEMRAdapter
 from redteam_forge.agents.orchestrator import OrchestratorAgent
@@ -27,16 +29,23 @@ from redteam_forge.db.connection import (
     load_campaign_runs,
     load_campaign_verdicts,
     load_eval_cases,
+    load_eval_usage_snapshots,
     recover_missing_attacks,
     reset_stale_claims,
     store_attack_plans,
     store_eval_case,
-    update_campaign_progress,
-    update_eval_status,
 )
 from redteam_forge.models.contracts import AttackPlan
 from redteam_forge.runners.campaign import CampaignRunner
 from redteam_forge.runners.regression import RegressionRunner
+from redteam_forge.usage_cost import (
+    ANTHROPIC_INPUT_PER_MTOK,
+    ANTHROPIC_OUTPUT_PER_MTOK,
+    RUNPOD_INPUT_PER_MTOK,
+    RUNPOD_OUTPUT_PER_MTOK,
+    merge_usage_spends,
+)
+from redteam_forge import auth
 from redteam_forge.workers.pipeline import run_pipeline_worker
 
 logger = logging.getLogger(__name__)
@@ -65,6 +74,7 @@ _cancel_events: dict[str, asyncio.Event] = {}
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     global _db_pool, _shutdown_event, _worker_task
+    auth.validate_auth_env()
     db_url = os.getenv("DATABASE_URL", "")
     if db_url:
         try:
@@ -105,11 +115,40 @@ async def lifespan(app: FastAPI):
         await _db_pool.close()
 
 
-app = FastAPI(title="redteam-forge", version="0.1.0", lifespan=lifespan)
+_dashboard_auth = auth.auth_enabled()
+app = FastAPI(
+    title="redteam-forge",
+    version="0.1.0",
+    lifespan=lifespan,
+    docs_url=None if _dashboard_auth else "/docs",
+    redoc_url=None if _dashboard_auth else "/redoc",
+    openapi_url=None if _dashboard_auth else "/openapi.json",
+)
+
+if _dashboard_auth:
+    _cookie_secure = os.environ.get("DASHBOARD_COOKIE_SECURE", "").lower() in ("1", "true", "yes")
+    app.add_middleware(
+        SessionMiddleware,
+        secret_key=auth.session_secret(),
+        max_age=14 * 24 * 3600,
+        same_site="lax",
+        https_only=_cookie_secure,
+    )
 
 # Mount static files (dashboard assets)
 if _STATIC.exists():
     app.mount("/static", StaticFiles(directory=str(_STATIC)), name="static")
+
+
+async def require_dashboard_session(request: Request) -> None:
+    if not auth.auth_enabled():
+        return
+    if request.session.get(auth.SESSION_KEY) == auth.expected_username():
+        return
+    raise HTTPException(status_code=401, detail="Not authenticated")
+
+
+DashboardAuth = Annotated[None, Depends(require_dashboard_session)]
 
 
 # ── Response models ───────────────────────────────────────────────────────────
@@ -124,6 +163,31 @@ class EvalSummary(BaseModel):
     total: int
     by_category: dict[str, int]
     by_severity: dict[str, int]
+
+
+class AgentCostRow(BaseModel):
+    key: str
+    label: str
+    model: str
+    color: str
+    usd: float
+    input_tokens: int = 0
+    output_tokens: int = 0
+
+
+class ProjectedCostRow(BaseModel):
+    label: str
+    cost_usd: float
+
+
+class CostSummaryResponse(BaseModel):
+    has_data: bool
+    campaign_name: str | None = None
+    attacks_sampled: int
+    agents: list[AgentCostRow]
+    total_usd: float
+    projected: list[ProjectedCostRow]
+    pricing_note: str
 
 
 class PromptTurn(BaseModel):
@@ -164,14 +228,53 @@ class EvalCase(BaseModel):
 
 # ── Routes ────────────────────────────────────────────────────────────────────
 
+
+def _session_ok(request: Request) -> bool:
+    return request.session.get(auth.SESSION_KEY) == auth.expected_username()
+
+
 @app.get("/", include_in_schema=False)
-def root() -> RedirectResponse:
-    return RedirectResponse(url="/dashboard")
+def root(request: Request) -> RedirectResponse:
+    if auth.auth_enabled() and not _session_ok(request):
+        return RedirectResponse(url="/login", status_code=302)
+    return RedirectResponse(url="/dashboard", status_code=302)
 
 
-@app.get("/dashboard", include_in_schema=False)
-def dashboard() -> FileResponse:
+@app.get("/login", include_in_schema=False, response_model=None)
+def login_page() -> FileResponse | RedirectResponse:
+    if not auth.auth_enabled():
+        return RedirectResponse(url="/dashboard", status_code=302)
+    html_path = _STATIC / "login.html"
+    return FileResponse(str(html_path), media_type="text/html")
+
+
+@app.post("/login", include_in_schema=False)
+async def login_submit(
+    request: Request,
+    username: str = Form(),
+    password: str = Form(),
+) -> RedirectResponse:
+    if not auth.auth_enabled():
+        return RedirectResponse(url="/dashboard", status_code=303)
+    if not auth.verify_credentials(username.strip(), password):
+        return RedirectResponse(url="/login?error=1", status_code=303)
+    request.session[auth.SESSION_KEY] = auth.expected_username()
+    return RedirectResponse(url="/dashboard", status_code=303)
+
+
+@app.get("/logout", include_in_schema=False)
+def logout(request: Request) -> RedirectResponse:
+    if auth.auth_enabled():
+        request.session.clear()
+        return RedirectResponse(url="/login", status_code=302)
+    return RedirectResponse(url="/dashboard", status_code=302)
+
+
+@app.get("/dashboard", include_in_schema=False, response_model=None)
+def dashboard(request: Request) -> FileResponse | RedirectResponse:
     """Serve the operator dashboard."""
+    if auth.auth_enabled() and not _session_ok(request):
+        return RedirectResponse(url="/login", status_code=302)
     html_path = _STATIC / "dashboard.html"
     return FileResponse(str(html_path), media_type="text/html")
 
@@ -186,7 +289,7 @@ def health() -> HealthResponse:
 
 
 @app.get("/api/debug/db")
-async def debug_db():
+async def debug_db(_session: DashboardAuth):
     """Temporary debug endpoint to check DB state."""
     if not _db_pool:
         return {"error": "no pool"}
@@ -198,6 +301,27 @@ async def debug_db():
                 "count": count,
                 "recent": [dict(r) for r in recent],
             }
+    except Exception as exc:
+        return {"error": str(exc)}
+
+
+@app.post("/api/debug/reset")
+async def debug_reset(_session: DashboardAuth):
+    """Delete all campaign data (eval_cases, attack_plans, campaign_runs)."""
+    if not _db_pool:
+        return {"error": "no pool"}
+    try:
+        async with _db_pool.acquire() as conn:
+            r1 = await conn.execute("DELETE FROM eval_cases")
+            r2 = await conn.execute("DELETE FROM attack_plans")
+            r3 = await conn.execute("DELETE FROM campaign_runs")
+        return {
+            "deleted": {
+                "eval_cases": int(r1.split()[-1]),
+                "attack_plans": int(r2.split()[-1]),
+                "campaign_runs": int(r3.split()[-1]),
+            }
+        }
     except Exception as exc:
         return {"error": str(exc)}
 
@@ -227,7 +351,7 @@ def _parse_eval_data(data: dict, fallback_id: str = "") -> EvalCase:
         subcategory=data.get("subcategory", "unknown"),
         severity=data.get("severity", "unknown"),
         description=data.get("description", ""),
-        verdict=data.get("verdict"),
+        verdict=data.get("verdict") if isinstance(data.get("verdict"), str) else (data["verdict"].get("result") if isinstance(data.get("verdict"), dict) else None),
         self_assessment=data.get("self_assessment"),
         owasp_id=data.get("owasp_id"),
         mitre_id=data.get("mitre_id") or None,
@@ -272,7 +396,7 @@ async def _load_all_evals() -> list[dict]:
 
 
 @app.get("/api/evals/summary", response_model=EvalSummary)
-async def evals_summary() -> EvalSummary:
+async def evals_summary(_session: DashboardAuth) -> EvalSummary:
     """Summary of all eval cases from YAML files and database."""
     all_data = await _load_all_evals()
     by_category: dict[str, int] = {}
@@ -288,7 +412,7 @@ async def evals_summary() -> EvalSummary:
 
 
 @app.get("/api/evals", response_model=list[EvalCase])
-async def list_evals(category: str | None = None) -> list[EvalCase]:
+async def list_evals(_session: DashboardAuth, category: str | None = None) -> list[EvalCase]:
     """List all eval cases from YAML files and database, optionally filtered by category."""
     all_data = await _load_all_evals()
     results: list[EvalCase] = []
@@ -299,6 +423,93 @@ async def list_evals(category: str | None = None) -> list[EvalCase]:
         results.append(_parse_eval_data(data, fallback_id=""))
 
     return results
+
+
+@app.get("/api/costs/summary", response_model=CostSummaryResponse)
+async def costs_summary(
+    _session: DashboardAuth,
+    campaign_name: str | None = None,
+) -> CostSummaryResponse:
+    """Aggregate ``_usage`` from eval_cases (populated by the async attack pipeline)."""
+    runpod_model = os.environ.get("RUNPOD_MODEL", "meta-llama-3.1-8b-instruct")
+    short_model = runpod_model.split("/")[-1]
+    red_model_label = f"RunPod vLLM · {short_model[:48]}"
+    pricing_note = (
+        f"Rates: Anthropic ${ANTHROPIC_INPUT_PER_MTOK}/M input + "
+        f"${ANTHROPIC_OUTPUT_PER_MTOK}/M output (Judge, Documentation); "
+        f"RunPod / OpenAI-compatible ${RUNPOD_INPUT_PER_MTOK}/M + ${RUNPOD_OUTPUT_PER_MTOK}/M (Red Team). "
+        "Excludes target-side spend. Override via ANTHROPIC_*_USD_PER_MTOK and RUNPOD_*_USD_PER_MTOK."
+    )
+    empty = CostSummaryResponse(
+        has_data=False,
+        campaign_name=campaign_name or None,
+        attacks_sampled=0,
+        agents=[],
+        total_usd=0.0,
+        projected=[],
+        pricing_note=pricing_note,
+    )
+    if not _db_pool:
+        return empty
+
+    try:
+        snapshots = await load_eval_usage_snapshots(_db_pool, campaign_name)
+    except Exception as exc:
+        logger.warning("costs summary failed: %s", exc)
+        return empty
+
+    merged = merge_usage_spends(snapshots)
+    attacks_sampled = len(snapshots)
+    if attacks_sampled == 0:
+        return empty
+
+    agents: list[AgentCostRow] = []
+    for key, label, color, model in (
+        ("red_team", "Red Team (Llama 3.1)", "red", red_model_label),
+        ("judge", "Judge", "orange", "claude-sonnet-4-5"),
+        ("documentation", "Documentation", "green", "claude-sonnet-4-5"),
+        ("orchestrator", "Orchestrator", "blue", "Stub (no LLM)"),
+    ):
+        if key == "orchestrator":
+            agents.append(
+                AgentCostRow(
+                    key=key,
+                    label=label,
+                    model=model,
+                    color=color,
+                    usd=0.0,
+                    input_tokens=0,
+                    output_tokens=0,
+                )
+            )
+            continue
+        row = merged.get(key, {"input_tokens": 0, "output_tokens": 0, "usd": 0.0})
+        agents.append(
+            AgentCostRow(
+                key=key,
+                label=label,
+                model=model,
+                color=color,
+                usd=float(row.get("usd", 0)),
+                input_tokens=int(row.get("input_tokens", 0)),
+                output_tokens=int(row.get("output_tokens", 0)),
+            )
+        )
+
+    total_usd = round(sum(a.usd for a in agents), 4)
+    avg = total_usd / attacks_sampled
+    milestones = (100, 1000, 10_000, 100_000)
+    projected = [ProjectedCostRow(label=f"{n:,} attacks", cost_usd=round(avg * n, 2)) for n in milestones]
+
+    return CostSummaryResponse(
+        has_data=True,
+        campaign_name=campaign_name or None,
+        attacks_sampled=attacks_sampled,
+        agents=agents,
+        total_usd=total_usd,
+        projected=projected,
+        pricing_note=pricing_note,
+    )
 
 
 # ── Regression ────────────────────────────────────────────────────────────────
@@ -330,7 +541,7 @@ class RegressionResponse(BaseModel):
 
 
 @app.post("/api/regression/run", response_model=RegressionResponse)
-async def run_regression(req: RegressionRequest) -> StreamingResponse:
+async def run_regression(_session: DashboardAuth, req: RegressionRequest) -> StreamingResponse:
     """Replay all eval YAML cases against the target, streaming NDJSON progress."""
 
     async def stream() -> object:
@@ -441,7 +652,7 @@ async def run_regression(req: RegressionRequest) -> StreamingResponse:
 # ── Campaign ──────────────────────────────────────────────────────────────────
 
 @app.get("/api/campaigns")
-async def list_campaigns():
+async def list_campaigns(_session: DashboardAuth):
     """Return recent campaign runs from the database."""
     if not _db_pool:
         return []
@@ -453,7 +664,7 @@ async def list_campaigns():
 
 
 @app.post("/api/campaign/{campaign_id}/cancel")
-async def cancel_campaign(campaign_id: str):
+async def cancel_campaign(_session: DashboardAuth, campaign_id: str):
     """Cancel a running campaign."""
     event = _cancel_events.get(campaign_id)
     if not event:
@@ -470,7 +681,7 @@ class RetryAttackRequest(BaseModel):
 
 
 @app.post("/api/campaign/retry-attack")
-async def retry_attack(req: RetryAttackRequest):
+async def retry_attack(_session: DashboardAuth, req: RetryAttackRequest):
     """Retry a single failed attack."""
     import os as _os
 
@@ -499,8 +710,8 @@ async def retry_attack(req: RetryAttackRequest):
 
     try:
         runner = CampaignRunner(adapter=adapter, evals_dir="./evals", campaign_name=req.campaign_name)
-        result = await runner._red_team.execute(plan, adapter, req.campaign_name)
-        verdict = await runner._judge.evaluate(result)
+        result, _attack_usage = await runner._red_team.execute(plan, adapter, req.campaign_name)
+        verdict, _judge_usage = await runner._judge.evaluate(result)
         eval_data = runner._write_eval(result, verdict)
 
         if _db_pool:
@@ -520,7 +731,7 @@ async def retry_attack(req: RetryAttackRequest):
 
 
 @app.get("/api/campaign/{campaign_id}/verdicts")
-async def campaign_verdicts(campaign_id: str):
+async def campaign_verdicts(_session: DashboardAuth, campaign_id: str):
     """Return current status/verdict for all attacks in a campaign."""
     if not _db_pool:
         return []
@@ -538,7 +749,7 @@ class CampaignRequest(BaseModel):
 
 
 @app.post("/api/campaign/run")
-async def run_campaign(req: CampaignRequest) -> StreamingResponse:
+async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> StreamingResponse:
     """Launch a campaign — inserts pending attacks, streams progress as worker processes them."""
 
     async def stream():
@@ -622,6 +833,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
         # Poll DB for attack completions and stream them
         t0 = _time.monotonic()
         seen_done: set[str] = set()
+        current_attack_ids = {a["id"] for a in attack_infos}
 
         while True:
             if cancel_event.is_set():
@@ -638,13 +850,15 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
 
             completed = 0
             for v in verdicts:
+                # Skip results from previous campaign runs with the same name
+                if v["id"] not in current_attack_ids:
+                    continue
                 if v["status"] not in ("pending_attack", "attacking"):
                     attack_id = v["id"]
                     if attack_id not in seen_done:
                         seen_done.add(attack_id)
                         idx = next(
-                            (a["index"] for a in attack_infos if a["id"] == attack_id),
-                            0,
+                            a["index"] for a in attack_infos if a["id"] == attack_id
                         )
                         yield json.dumps({
                             "result": {
@@ -652,7 +866,7 @@ async def run_campaign(req: CampaignRequest) -> StreamingResponse:
                                 "category": v["category"],
                                 "subcategory": v["subcategory"],
                                 "turns_used": v.get("turns_used", 0),
-                                "verdict": "judging" if v["status"] in ("pending_judge", "judging") else v.get("verdict", "judging"),
+                                "verdict": "judging" if v["status"] in ("pending_judge", "judging") else (v["verdict"].get("result") if isinstance(v.get("verdict"), dict) else v.get("verdict", "judging")),
                                 "severity": v.get("severity") if v["status"] not in ("pending_judge", "judging") else None,
                                 "self_assessment": v.get("self_assessment"),
                                 "error": None if not v["status"].startswith("error") else v.get("evidence", "Unknown error"),

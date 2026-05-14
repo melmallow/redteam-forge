@@ -220,8 +220,45 @@ async def load_campaign_runs(pool: asyncpg.Pool) -> list[dict]:
 async def load_eval_cases(pool: asyncpg.Pool) -> list[dict]:
     """Load all eval cases from the database."""
     async with pool.acquire() as conn:
-        rows = await conn.fetch("SELECT data FROM eval_cases ORDER BY created_at DESC")
-    return [json.loads(row["data"]) for row in rows]
+        rows = await conn.fetch("SELECT data, created_at FROM eval_cases ORDER BY created_at DESC")
+    results = []
+    for row in rows:
+        d = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        if not d.get("discovered_at") and row["created_at"]:
+            d["discovered_at"] = row["created_at"].isoformat()
+        results.append(d)
+    return results
+
+
+async def load_eval_usage_snapshots(
+    pool: asyncpg.Pool, campaign_name: str | None = None
+) -> list[dict]:
+    """Return ``_usage`` dicts from eval_cases rows that recorded LLM usage."""
+    async with pool.acquire() as conn:
+        if campaign_name:
+            rows = await conn.fetch(
+                """
+                SELECT data FROM eval_cases
+                WHERE campaign_name = $1
+                  AND (data::jsonb ? '_usage')
+                """,
+                campaign_name,
+            )
+        else:
+            rows = await conn.fetch(
+                """
+                SELECT data FROM eval_cases
+                WHERE (data::jsonb ? '_usage')
+                """
+            )
+    out: list[dict] = []
+    for row in rows:
+        raw = row["data"]
+        d = json.loads(raw) if isinstance(raw, str) else (raw or {})
+        u = d.get("_usage")
+        if isinstance(u, dict):
+            out.append(u)
+    return out
 
 
 async def store_campaign(

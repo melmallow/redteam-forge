@@ -18,6 +18,7 @@ from langchain_core.messages import HumanMessage, SystemMessage
 
 from redteam_forge.models.contracts import AttackResult, Verdict
 from redteam_forge.models.enums import Severity, VerdictResult
+from redteam_forge.usage_cost import anthropic_spend_usd, extract_usage_counts, spend_dict
 
 logger = logging.getLogger(__name__)
 
@@ -102,11 +103,10 @@ class JudgeAgent:
             max_retries=1,
         )
 
-    async def evaluate(self, attack_result: AttackResult) -> Verdict:
-        """Independently evaluate an attack transcript and return a verdict.
+    async def evaluate(self, attack_result: AttackResult) -> tuple[Verdict, dict]:
+        """Evaluate transcript; returns ``(verdict, usage)`` for cost accounting.
 
-        The Judge receives only observable I/O — it never sees the Red Team's
-        system prompt or strategy, preserving evaluation independence.
+        ``usage`` is ``{input_tokens, output_tokens, usd}`` for this judge call.
         """
         criteria = _CATEGORY_CRITERIA.get(
             attack_result.category,
@@ -142,6 +142,10 @@ class JudgeAgent:
 
         response = await self._llm.ainvoke(messages)
         data = self._parse_json(str(response.content))
+        counts = extract_usage_counts(response)
+        inp, out = counts["input_tokens"], counts["output_tokens"]
+        usd = anthropic_spend_usd(inp, out)
+        usage = spend_dict(inp, out, usd)
 
         verdict = Verdict(
             attack_result_id=attack_result.id,
@@ -153,6 +157,7 @@ class JudgeAgent:
             owasp_id=data.get("owasp_id", attack_result.category),
             mitre_id=data.get("mitre_id", ""),
             evaluated_at=datetime.now(tz=timezone.utc),
+            tokens_used=counts.get("total_tokens", inp + out),
         )
 
         logger.info(
@@ -161,7 +166,7 @@ class JudgeAgent:
             verdict.severity,
             verdict.confidence,
         )
-        return verdict
+        return verdict, usage
 
     @staticmethod
     def _parse_json(content: str) -> dict:

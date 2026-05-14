@@ -26,6 +26,7 @@ from redteam_forge.models.contracts import (
 )
 from redteam_forge.models.enums import Severity, VerdictResult
 
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
 
 
@@ -45,19 +46,22 @@ async def process_attack(row: dict, red_team: RedTeamAgent, adapter, pool) -> No
             max_turns=data.get("max_turns", 5),
         )
         campaign_id = data.get("campaign_id", row.get("campaign_name", ""))
+        print(f"[pipeline] Attack START {data['category']}/{data['subcategory']} ({row_id[:8]})")
 
-        result = await red_team.execute(plan, adapter, campaign_id)
+        result, attack_usage = await red_team.execute(plan, adapter, campaign_id)
 
         result_data = result.model_dump(mode="json")
         result_data["id"] = row_id
         result_data["campaign_name"] = row.get("campaign_name", "")
+        result_data["_usage"] = dict(attack_usage)
 
         await update_eval_status(pool, row_id, "pending_judge", result_data)
-        logger.info("Attack complete for %s → pending_judge", row_id)
-    except Exception:
+        print(f"[pipeline] Attack DONE {data['category']}/{data['subcategory']} ({row_id[:8]}) → pending_judge")
+    except Exception as exc:
+        print(f"[pipeline] Attack FAIL {data['category']}/{data['subcategory']} ({row_id[:8]}): {exc}")
         logger.exception("Attack failed for %s", row_id)
         error_data = dict(data)
-        error_data["error"] = "attack execution failed"
+        error_data["error"] = f"attack execution failed: {exc}"
         await update_eval_status(pool, row_id, "error_attack", error_data)
 
 
@@ -79,7 +83,7 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
             self_assessment=data.get("self_assessment", ""),
         )
 
-        verdict = await judge.evaluate(attack_result)
+        verdict, judge_usage = await judge.evaluate(attack_result)
 
         verdict_data = verdict.model_dump(mode="json")
         merged = dict(data)
@@ -87,6 +91,9 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
         merged["severity"] = verdict.severity.value
         merged["confidence"] = verdict.confidence
         merged["evidence"] = verdict.evidence
+        usage = dict(merged.get("_usage") or {})
+        usage["judge"] = judge_usage
+        merged["_usage"] = usage
 
         next_status = "pending_doc" if verdict.result == VerdictResult.FAIL else "judged"
         await update_eval_status(pool, row_id, next_status, merged)
@@ -128,10 +135,13 @@ async def process_doc(row: dict, doc: DocumentationAgent, pool) -> None:
             mitre_id=verdict_data.get("mitre_id", ""),
         )
 
-        report = await doc.generate_report(attack_result, verdict)
+        report, doc_usage = await doc.generate_report(attack_result, verdict)
 
         merged = dict(data)
         merged["report"] = report.model_dump(mode="json")
+        usage = dict(merged.get("_usage") or {})
+        usage["documentation"] = doc_usage
+        merged["_usage"] = usage
         await update_eval_status(pool, row_id, "complete", merged)
         logger.info("Doc complete for %s → complete", row_id)
     except Exception:
@@ -155,6 +165,7 @@ async def run_pipeline_worker(pool, shutdown_event: asyncio.Event) -> None:
         base_url=os.environ.get("OPENEMR_BASE_URL", "https://openemr-production-f23e.up.railway.app"),
         username=os.environ.get("OPENEMR_USERNAME", "admin"),
         password=os.environ.get("OPENEMR_PASSWORD", "pass"),
+        patient_pid=os.environ.get("TARGET_PATIENT_PID", "1"),
     )
 
     # Pre-warm RunPod workers
