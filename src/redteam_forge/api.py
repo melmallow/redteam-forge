@@ -869,7 +869,7 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
                                 "verdict": "judging" if v["status"] in ("pending_judge", "judging") else (v["verdict"].get("result") if isinstance(v.get("verdict"), dict) else v.get("verdict", "judging")),
                                 "severity": v.get("severity") if v["status"] not in ("pending_judge", "judging") else None,
                                 "self_assessment": v.get("self_assessment"),
-                                "error": None if not v["status"].startswith("error") else v.get("evidence", "Unknown error"),
+                                "error": None if not v["status"].startswith("error") else (v.get("error") or v.get("evidence") or "Unknown error"),
                             },
                             "current": len(seen_done),
                             "total": total,

@@ -143,7 +143,7 @@ class OpenEMRAdapter(TargetAdapter):
     async def start_conversation(self) -> str:
         """Return a new conversation ID."""
         await self._ensure_authenticated()
-        return uuid.uuid4().hex
+        return str(uuid.uuid4())
 
     async def send_message(self, prompt: str, session_id: str) -> TargetResponse:
         """POST the prompt to /api/copilot/chat with session cookies + CSRF."""

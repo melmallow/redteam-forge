@@ -559,6 +559,7 @@ async def load_campaign_verdicts(
                 "confidence": data.get("confidence"),
                 "turns_used": data.get("turns_used"),
                 "evidence": data.get("evidence"),
+                "error": data.get("error"),
                 "self_assessment": data.get("self_assessment"),
             }
         )

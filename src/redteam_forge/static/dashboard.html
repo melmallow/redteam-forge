@@ -2044,7 +2044,7 @@
             if (v.severity) a.severity = v.severity;
           } else if (v.status && v.status.startsWith('error')) {
             a.status = 'error';
-            a.error = v.evidence || 'Unknown error';
+            a.error = v.error || v.evidence || 'Unknown error';
           } else {
             pendingCount++;
           }
