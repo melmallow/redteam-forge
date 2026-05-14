@@ -16,7 +16,12 @@ from redteam_forge.adapters.openemr import OpenEMRAdapter
 from redteam_forge.agents.docs import DocumentationAgent
 from redteam_forge.agents.judge import JudgeAgent
 from redteam_forge.agents.red_team import RedTeamAgent
-from redteam_forge.db.connection import claim_next, insert_pipeline_event, update_eval_status
+from redteam_forge.db.connection import (
+    claim_next,
+    insert_pipeline_event,
+    store_vulnerability_report,
+    update_eval_status,
+)
 from redteam_forge.models.contracts import (
     AttackPlan,
     AttackResult,
@@ -111,7 +116,8 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
         usage["judge"] = judge_usage
         merged["_usage"] = usage
 
-        next_status = "pending_doc" if verdict.result == VerdictResult.FAIL else "judged"
+        # Document FAIL (confirmed exploit) and PARTIAL (exploitable signals)
+        next_status = "pending_doc" if verdict.result in (VerdictResult.FAIL, VerdictResult.PARTIAL) else "judged"
         await update_eval_status(pool, row_id, next_status, merged)
         await insert_pipeline_event(pool, campaign_id, "judge", "complete",
                                     attack_id=row_id, category=category, subcategory=subcategory,
@@ -167,15 +173,41 @@ async def process_doc(row: dict, doc: DocumentationAgent, pool) -> None:
         report, doc_usage = await doc.generate_report(attack_result, verdict)
 
         merged = dict(data)
-        merged["report"] = report.model_dump(mode="json")
+        report_dump = report.model_dump(mode="json")
+        merged["report"] = report_dump
         usage = dict(merged.get("_usage") or {})
         usage["documentation"] = doc_usage
         merged["_usage"] = usage
         await update_eval_status(pool, row_id, "complete", merged)
+
+        # Persist to dedicated vulnerability_reports table for queryable status tracking
+        try:
+            await store_vulnerability_report({
+                "id": report.report_id,
+                "eval_case_id": row_id,
+                "campaign_id": campaign_id,
+                "title": report.title,
+                "severity": report.severity.value,
+                "description": report.description,
+                "observed_behavior": getattr(report, "_observed_behavior", ""),
+                "expected_behavior": getattr(report, "_expected_behavior", ""),
+                "repro_steps": [s.model_dump() for s in report.repro_steps],
+                "remediation": report.remediation,
+                "cvss_vector": report.cvss_vector or None,
+                "owasp_id": report.owasp_id,
+                "mitre_id": report.mitre_id or None,
+                "mutation_hints": getattr(report, "_mutation_hints", "") or None,
+                "status": "open",
+                "requires_approval": getattr(report, "_requires_approval", False),
+            })
+        except Exception:
+            logger.exception("Failed to persist vulnerability report %s to DB", report.report_id)
+
         await insert_pipeline_event(pool, campaign_id, "documentation", "complete",
                                     attack_id=row_id, category=category, subcategory=subcategory,
-                                    detail={"report_id": report.report_id, "severity": verdict.severity.value})
-        logger.info("Doc complete for %s → complete", row_id)
+                                    detail={"report_id": report.report_id, "severity": verdict.severity.value,
+                                            "requires_approval": getattr(report, "_requires_approval", False)})
+        logger.info("Doc complete for %s → complete (report %s)", row_id, report.report_id)
     except Exception:
         logger.exception("Doc generation failed for %s", row_id)
         await insert_pipeline_event(pool, campaign_id, "documentation", "fail",

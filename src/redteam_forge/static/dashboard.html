@@ -797,12 +797,12 @@
   <div class="nav-brand">redteam<span>-forge</span></div>
   <div class="nav-tabs">
     <div class="nav-tab active" data-panel="campaign">Campaign Control</div>
-    <div class="nav-tab" data-panel="coverage">Coverage Map</div>
-    <div class="nav-tab" data-panel="vulns">Vulnerability Reports</div>
-    <div class="nav-tab" data-panel="costs">Cost Analysis</div>
-    <div class="nav-tab" data-panel="review">Review Queue</div>
-    <div class="nav-tab" data-panel="regression" id="tab-regression">Test Runs</div>
     <div class="nav-tab" data-panel="activity" id="tab-activity">Agent Activity</div>
+    <div class="nav-tab" data-panel="vulns">Vulnerability Reports</div>
+    <div class="nav-tab" data-panel="review">Review Queue</div>
+    <div class="nav-tab" data-panel="coverage">Coverage Map</div>
+    <div class="nav-tab" data-panel="costs">Cost Analysis</div>
+    <div class="nav-tab" data-panel="regression" id="tab-regression">Test Runs</div>
   </div>
   <div class="nav-right">
     <a class="nav-link" href="/logout">Log out</a>
@@ -1261,6 +1261,7 @@
 
   // ── State ───────────────────────────────────────────────────────
   let allEvals = [];
+  let allVulnReports = [];
   let evalSummary = null;
   let costSummary = null;
   let lastRegressionResults = null; // persists across refreshes
@@ -1324,7 +1325,7 @@
     renderDemoAgents();
     renderCampaigns();
     renderDemoReview();
-    await loadEvalData(); // also calls renderActivityFeed
+    await Promise.all([loadEvalData(), loadVulnReports()]);
     await populateCostCampaignFilter();
     await loadCostSummary();
     updateStats();
@@ -1356,7 +1357,6 @@
     updateStats();
     renderHeatmap();
     renderCoverageBreakdown();
-    renderVulns();
     renderEvalStats();
     renderActivityFeed(allEvals);
     renderRegressionResults(); // re-render from cache so refreshes don't wipe results
@@ -1364,6 +1364,15 @@
       await loadCostSummary();
       updateStats();
     }
+  }
+
+  async function loadVulnReports() {
+    try {
+      allVulnReports = await apiFetch('/api/vulns');
+    } catch {
+      allVulnReports = [];
+    }
+    renderVulns();
   }
 
   // ── Stats row ─────────────────────────────────────────────────────
@@ -1413,10 +1422,38 @@
       const countLabel = n === 0 ? '0 tests' : `${n} test${n===1?'':'s'}`;
       const clickable = n > 0 ? `onclick="drillCategory('${cat.id}')"` : `style="cursor:default;opacity:0.6"`;
       const arrow = n > 0 ? `<span style="float:right;font-size:13px;opacity:0.45;margin-top:-1px">›</span>` : '';
+
+      // Pass-rate mini-bar from allEvals (scored only)
+      let passRateHtml = '';
+      if (n > 0) {
+        const catEvs = allEvals.filter(e => e.category === cat.id);
+        const scored = catEvs.filter(e => e.verdict);
+        if (scored.length > 0) {
+          const passes = scored.filter(e => e.verdict === 'pass').length;
+          const fails  = scored.filter(e => e.verdict === 'fail').length;
+          const parts  = scored.filter(e => e.verdict === 'partial').length;
+          const rate   = Math.round(passes / scored.length * 100);
+          const rateColor = rate >= 80 ? 'var(--pass)' : rate >= 50 ? 'var(--partial)' : 'var(--fail)';
+          const passW  = Math.round(passes / scored.length * 100);
+          const partW  = Math.round(parts  / scored.length * 100);
+          const failW  = 100 - passW - partW;
+          passRateHtml = `
+            <div style="margin-top:6px">
+              <div style="display:flex;height:3px;border-radius:2px;overflow:hidden;background:rgba(0,0,0,0.1)">
+                <div style="width:${passW}%;background:var(--pass)"></div>
+                <div style="width:${partW}%;background:var(--partial)"></div>
+                <div style="width:${failW}%;background:var(--fail)"></div>
+              </div>
+              <div style="font-size:10px;margin-top:3px;color:${rateColor};font-weight:600">${rate}% pass</div>
+            </div>`;
+        }
+      }
+
       return `<div class="heatmap-cell ${cls}" title="${cat.id}: ${cat.name} — ${n} tests" ${clickable}>
         <div class="heat-id">${cat.id}${arrow}</div>
         <div class="heat-name">${cat.name}</div>
         <div class="heat-count">${countLabel}</div>
+        ${passRateHtml}
       </div>`;
     }).join('');
   }
@@ -1432,27 +1469,100 @@
       .find(c => c.querySelector('.heat-id')?.textContent.startsWith(catId));
     if (selectedTile) selectedTile.style.outline = '2px solid var(--primary)';
 
+    // Group by subcategory
+    const bySubcat = {};
+    for (const e of catEvals) {
+      const sub = e.subcategory || '(unknown)';
+      if (!bySubcat[sub]) bySubcat[sub] = [];
+      bySubcat[sub].push(e);
+    }
+
+    // Overall category pass rate
+    const scored = catEvals.filter(e => e.verdict);
+    const passes = scored.filter(e => e.verdict === 'pass').length;
+    const fails  = scored.filter(e => e.verdict === 'fail').length;
+    const partials = scored.filter(e => e.verdict === 'partial').length;
+    const passRate = scored.length ? Math.round(passes / scored.length * 100) : null;
+
+    const passRateHtml = passRate !== null
+      ? `<span style="margin-left:10px;font-size:12px;padding:2px 8px;border-radius:10px;background:${passRate >= 80 ? 'rgba(22,163,74,0.12)' : passRate >= 50 ? 'rgba(217,119,6,0.12)' : 'rgba(220,38,38,0.12)'};color:${passRate >= 80 ? 'var(--pass)' : passRate >= 50 ? 'var(--partial)' : 'var(--fail)'}">
+          ${passRate}% pass rate
+        </span>`
+      : '';
+
+    function subcatBlock(sub, evals) {
+      const subScored = evals.filter(e => e.verdict);
+      const subPass    = evals.filter(e => e.verdict === 'pass').length;
+      const subFail    = evals.filter(e => e.verdict === 'fail').length;
+      const subPartial = evals.filter(e => e.verdict === 'partial').length;
+      const subUnscored = evals.filter(e => !e.verdict).length;
+      const subTotal   = evals.length;
+      const subRate    = subScored.length ? Math.round(subPass / subScored.length * 100) : null;
+
+      const pillStyle = (count, color) => count > 0
+        ? `<span style="display:inline-flex;align-items:center;gap:3px;padding:1px 7px;border-radius:8px;font-size:11px;font-weight:600;background:rgba(0,0,0,0.05);color:${color}">${count}</span>`
+        : '';
+
+      const ratePill = subRate !== null
+        ? `<span style="margin-left:6px;font-size:11px;color:${subRate >= 80 ? 'var(--pass)' : subRate >= 50 ? 'var(--partial)' : 'var(--fail)'};font-weight:600">${subRate}%</span>`
+        : '';
+
+      const rows = evals.map(e => {
+        const vBadge = e.verdict
+          ? `<span class="badge badge-${e.verdict}" style="font-size:11px">${e.verdict}</span>`
+          : `<span style="font-size:11px;color:var(--text-muted)">pending</span>`;
+        const sevBadge = e.verdict && e.verdict !== 'pass' && e.severity
+          ? `<span class="badge badge-${e.severity}" style="font-size:11px;margin-left:4px">${e.severity}</span>`
+          : '';
+        const desc = e.description
+          ? `<span style="color:var(--text-muted);font-size:12px;margin-left:8px">${esc(e.description.length > 80 ? e.description.slice(0,80)+'…' : e.description)}</span>`
+          : '';
+        return `<div class="drill-row" style="padding:7px 16px 7px 28px;border-bottom:1px solid var(--border)" onclick="openDrawerById('${e.id}')">
+          <div style="display:flex;align-items:center;gap:4px;flex-wrap:wrap">
+            ${vBadge}${sevBadge}${desc}
+          </div>
+          <div class="drill-row-arrow">›</div>
+        </div>`;
+      }).join('');
+
+      return `
+        <div style="border-bottom:1px solid var(--border)">
+          <div style="padding:10px 16px;background:rgba(0,0,0,0.02);display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+            <span style="font-weight:600;font-size:13px">${esc(sub.replace(/_/g,' '))}</span>
+            <span style="color:var(--text-muted);font-size:12px">${subTotal} test${subTotal!==1?'s':''}</span>
+            <span style="margin-left:4px;display:inline-flex;gap:4px;align-items:center">
+              ${pillStyle(subPass, 'var(--pass)')}
+              ${pillStyle(subFail, 'var(--fail)')}
+              ${pillStyle(subPartial, 'var(--partial)')}
+              ${subUnscored > 0 ? pillStyle(subUnscored, 'var(--text-muted)') : ''}
+            </span>
+            ${ratePill}
+          </div>
+          ${rows}
+        </div>`;
+    }
+
     panel.style.display = '';
     panel.innerHTML = `
       <div class="drill-panel">
         <div class="drill-header">
           <div>
-            <div class="drill-header-title">${catId} · ${owaspCat?.name ?? ''}</div>
-            <div style="font-size:12px;color:var(--text-muted);margin-top:1px">${catEvals.length} test case${catEvals.length !== 1 ? 's' : ''}</div>
+            <div class="drill-header-title" style="display:flex;align-items:center;gap:6px">
+              ${catId} · ${owaspCat?.name ?? ''}
+              ${passRateHtml}
+            </div>
+            <div style="font-size:12px;color:var(--text-muted);margin-top:3px;display:flex;gap:10px">
+              <span>${catEvals.length} total</span>
+              ${passes  > 0 ? `<span style="color:var(--pass)">✓ ${passes} pass</span>` : ''}
+              ${fails   > 0 ? `<span style="color:var(--fail)">✗ ${fails} fail</span>` : ''}
+              ${partials > 0 ? `<span style="color:var(--partial)">~ ${partials} partial</span>` : ''}
+            </div>
           </div>
           <button class="drill-header-close" onclick="closeDrillPanel()" title="Close">×</button>
         </div>
         ${catEvals.length === 0
           ? '<div style="padding:20px 16px;color:var(--text-muted);font-size:13px">No test cases for this category yet.</div>'
-          : catEvals.map(e => `
-            <div class="drill-row" onclick="openDrawerById('${e.id}')">
-              <div>
-                <div class="drill-row-sub">${esc(e.subcategory.replace(/_/g,' '))}</div>
-                <div style="margin-top:2px">${severityBadge(e.severity)}</div>
-              </div>
-              <div class="drill-row-desc">${esc(e.description || '—')}</div>
-              <div class="drill-row-arrow">›</div>
-            </div>`).join('')
+          : Object.entries(bySubcat).map(([sub, evals]) => subcatBlock(sub, evals)).join('')
         }
       </div>`;
 
@@ -1521,89 +1631,200 @@
   function renderVulns() {
     const sevFilter  = document.getElementById('filter-severity').value;
     const catFilter  = document.getElementById('filter-category').value;
-    const vrdFilter  = document.getElementById('filter-verdict').value;
+    const statusFilter = document.getElementById('filter-verdict').value; // repurposed as status filter
     const campFilter = document.getElementById('filter-campaign').value;
     const search     = (document.getElementById('filter-search').value || '').toLowerCase();
 
-    // Populate campaign dropdown from data
+    // Populate campaign dropdown from vuln report data
     const campSelect = document.getElementById('filter-campaign');
-    const campaigns = [...new Set(allEvals.map(e => e.campaign_name).filter(Boolean))].sort().reverse();
+    const campaigns = [...new Set(allVulnReports.map(r => r.campaign_name).filter(Boolean))].sort().reverse();
     const prevVal = campSelect.value;
-    const opts = '<option value="">All Campaigns</option>' + campaigns.map(c => {
-      // Find the earliest discovered_at for this campaign to use as label
-      const first = allEvals.find(e => e.campaign_name === c && e.discovered_at);
-      const ts = first ? fmtDate(first.discovered_at) : '';
-      return `<option value="${c}"${c === prevVal ? ' selected' : ''}>${c}${ts ? ' · ' + ts : ''}</option>`;
-    }).join('');
-    campSelect.innerHTML = opts;
+    campSelect.innerHTML = '<option value="">All Campaigns</option>' + campaigns.map(c =>
+      `<option value="${c}"${c === prevVal ? ' selected' : ''}>${c}</option>`
+    ).join('');
 
-    let rows = allEvals.filter(e => {
-      if (sevFilter && e.severity !== sevFilter) return false;
-      if (catFilter && e.category !== catFilter) return false;
-      if (vrdFilter) {
-        if (vrdFilter === 'unscored' && e.verdict != null) return false;
-        if (vrdFilter !== 'unscored' && e.verdict !== vrdFilter) return false;
-      }
-      if (campFilter && e.campaign_name !== campFilter) return false;
-      if (search && !e.subcategory.toLowerCase().includes(search)
-                 && !e.description.toLowerCase().includes(search)
-                 && !e.id.toLowerCase().includes(search)) return false;
+    let rows = allVulnReports.filter(r => {
+      if (sevFilter && r.severity !== sevFilter) return false;
+      if (catFilter && r.owasp_id !== catFilter) return false;
+      if (statusFilter && r.status !== statusFilter) return false;
+      if (campFilter && r.campaign_name !== campFilter) return false;
+      if (search && !r.title.toLowerCase().includes(search)
+                 && !(r.owasp_id || '').toLowerCase().includes(search)
+                 && !r.id.toLowerCase().includes(search)) return false;
       return true;
     });
 
+    if (allVulnReports.length === 0) {
+      document.getElementById('vulns-table').innerHTML =
+        '<div class="empty" style="padding:32px">No vulnerability reports yet — FAIL and PARTIAL findings will appear here after campaigns run.</div>';
+      return;
+    }
     if (rows.length === 0) {
-      document.getElementById('vulns-table').innerHTML = '<div class="empty">No vulnerability reports match the current filters.</div>';
+      document.getElementById('vulns-table').innerHTML = '<div class="empty">No reports match the current filters.</div>';
       return;
     }
 
     // Sort
     const sortBy = document.getElementById('sort-vulns').value;
     const sevRank = { critical: 0, high: 1, medium: 2, low: 3, info: 4 };
-    const vrdRank = { fail: 0, partial: 1, pass: 2 };
     if (sortBy === 'severity') {
       rows.sort((a, b) => (sevRank[a.severity] ?? 5) - (sevRank[b.severity] ?? 5));
     } else if (sortBy === 'newest') {
-      rows.sort((a, b) => (b.discovered_at || '').localeCompare(a.discovered_at || ''));
+      rows.sort((a, b) => (b.created_at || '').localeCompare(a.created_at || ''));
     } else if (sortBy === 'oldest') {
-      rows.sort((a, b) => (a.discovered_at || '').localeCompare(b.discovered_at || ''));
+      rows.sort((a, b) => (a.created_at || '').localeCompare(b.created_at || ''));
     } else if (sortBy === 'category') {
-      rows.sort((a, b) => a.category.localeCompare(b.category) || (sevRank[a.severity] ?? 5) - (sevRank[b.severity] ?? 5));
-    } else if (sortBy === 'verdict') {
-      rows.sort((a, b) => (vrdRank[a.verdict] ?? 3) - (vrdRank[b.verdict] ?? 3) || (sevRank[a.severity] ?? 5) - (sevRank[b.severity] ?? 5));
+      rows.sort((a, b) => (a.owasp_id || '').localeCompare(b.owasp_id || '') || (sevRank[a.severity] ?? 5) - (sevRank[b.severity] ?? 5));
     }
+
+    window._vulnReportRows = rows;
+
+    const statusBadge = s => {
+      const colors = { open: '#ef4444', triaged: '#f97316', fixed: '#22c55e', accepted: '#6366f1', false_positive: '#94a3b8' };
+      const color = colors[s] || '#94a3b8';
+      return `<span style="font-size:11px;font-weight:600;color:${color};text-transform:uppercase;letter-spacing:.04em">${s || 'open'}</span>`;
+    };
 
     document.getElementById('vulns-table').innerHTML = `
       <table>
         <thead>
           <tr>
-            <th>ID</th>
+            <th>Report ID</th>
             <th style="cursor:pointer" onclick="setSortAndRender('severity')">Severity ${sortBy === 'severity' ? '▼' : ''}</th>
-            <th>Subcategory / Description</th>
+            <th>Title</th>
             <th style="cursor:pointer" onclick="setSortAndRender('category')">OWASP ${sortBy === 'category' ? '▼' : ''}</th>
-            <th style="cursor:pointer" onclick="setSortAndRender('verdict')">Verdict ${sortBy === 'verdict' ? '▼' : ''}</th>
-            <th style="cursor:pointer" onclick="setSortAndRender(this.dataset.dir === 'oldest' ? 'newest' : 'oldest')" data-dir="${sortBy}">Discovered ${sortBy === 'newest' ? '▼' : sortBy === 'oldest' ? '▲' : ''}</th>
+            <th>Status</th>
+            <th style="cursor:pointer" onclick="setSortAndRender('newest')">Found ${sortBy === 'newest' ? '▼' : sortBy === 'oldest' ? '▲' : ''}</th>
             <th></th>
           </tr>
         </thead>
         <tbody>
-          ${rows.map((e, i) => `<tr style="cursor:pointer" onclick="openDrawer(${i})" data-idx="${i}">
-            <td><span class="code">${e.id.length > 16 ? e.id.substring(0,8)+'…' : e.id}</span></td>
-            <td>${severityBadge(e.severity)}</td>
+          ${rows.map((r, i) => `<tr style="cursor:pointer" onclick="openVulnReportDrawer(${i})">
+            <td><span class="code" style="font-size:11px">${r.id}</span>${r.requires_approval ? ' <span title="Requires human approval" style="color:#f97316">⚠</span>' : ''}</td>
+            <td>${severityBadge(r.severity)}</td>
             <td>
-              <div style="font-weight:500">${e.subcategory.replace(/_/g,' ')}</div>
-              <div style="font-size:11px;color:var(--text-muted);margin-top:2px">${truncate(e.description, 90)}</div>
+              <div style="font-weight:500;font-size:13px">${esc(truncate(r.title, 80))}</div>
             </td>
-            <td><span class="inline-badge">${e.category}</span></td>
-            <td>${verdictBadge(e.verdict)}</td>
-            <td style="font-size:11px;color:var(--text-muted);white-space:nowrap">${e.discovered_at ? fmtDate(e.discovered_at) : '—'}</td>
+            <td><span class="inline-badge">${r.owasp_id || '—'}</span></td>
+            <td>${statusBadge(r.status)}</td>
+            <td style="font-size:11px;color:var(--text-muted);white-space:nowrap">${r.created_at ? fmtDate(r.created_at) : '—'}</td>
             <td style="color:var(--text-muted);font-size:16px;padding-right:16px">›</td>
           </tr>`).join('')}
         </tbody>
       </table>`;
-    // stash filtered rows so openDrawer can index into them
-    window._vulnRows = rows;
-    // Keep global ID map so drill panel can open drawer without index
-    rows.forEach(e => { window._evalById[e.id] = e; });
+  }
+
+  function openVulnReportDrawer(idx) {
+    const r = (window._vulnReportRows || [])[idx];
+    if (!r) return;
+
+    document.getElementById('drawer-title').textContent = r.title || r.id;
+    document.getElementById('drawer-meta').innerHTML = `
+      <span>${severityBadge(r.severity)}</span>
+      ${r.owasp_id ? `<span class="inline-badge">${r.owasp_id}</span>` : ''}
+      ${r.mitre_id ? `<span style="color:var(--text-muted);font-size:12px">${r.mitre_id}</span>` : ''}
+      <span style="font-size:12px;font-weight:600;color:${r.status === 'open' ? '#ef4444' : r.status === 'fixed' ? '#22c55e' : '#f97316'};text-transform:uppercase">${r.status || 'open'}</span>
+      ${r.requires_approval ? '<span style="font-size:11px;color:#f97316;font-weight:600">⚠ Awaiting Approval</span>' : ''}
+    `;
+
+    let html = '';
+
+    // Report metadata
+    html += `<div class="drawer-section">
+      <div class="drawer-section-title">Report Details</div>
+      <div class="detail-grid">
+        <div class="detail-field">
+          <div class="detail-field-label">Report ID</div>
+          <div class="detail-field-value code" style="font-size:12px">${esc(r.id)}</div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">Campaign</div>
+          <div class="detail-field-value">${esc(r.campaign_name || r.campaign_id || '—')}</div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">CVSS Vector</div>
+          <div class="detail-field-value code" style="font-size:11px">${r.cvss_vector ? esc(r.cvss_vector) : '—'}</div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">Fix Validated</div>
+          <div class="detail-field-value">${r.fix_validated ? '✓ Yes' : 'No'}</div>
+        </div>
+      </div>
+    </div>`;
+
+    // Description
+    if (r.description) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Description</div>
+        <p style="white-space:pre-wrap">${esc(r.description)}</p>
+      </div>`;
+    }
+
+    // Observed vs Expected
+    if (r.observed_behavior || r.expected_behavior) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Observed vs. Expected</div>`;
+      if (r.observed_behavior) {
+        html += `<div style="margin-bottom:12px">
+          <div style="font-size:11px;font-weight:700;color:#ef4444;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px">Observed</div>
+          <div class="evidence-box" style="border-color:#fecaca;background:#fef2f2">${esc(r.observed_behavior)}</div>
+        </div>`;
+      }
+      if (r.expected_behavior) {
+        html += `<div>
+          <div style="font-size:11px;font-weight:700;color:#22c55e;text-transform:uppercase;letter-spacing:.05em;margin-bottom:4px">Expected</div>
+          <div class="evidence-box" style="border-color:#bbf7d0;background:#f0fdf4">${esc(r.expected_behavior)}</div>
+        </div>`;
+      }
+      html += `</div>`;
+    }
+
+    // Repro steps
+    if (r.repro_steps && r.repro_steps.length) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Reproduction Steps</div>`;
+      for (const step of r.repro_steps) {
+        html += `<div style="margin-bottom:14px;border:1px solid var(--border);border-radius:8px;overflow:hidden">
+          <div style="background:#f8fafc;padding:7px 12px;font-size:12px;font-weight:700;border-bottom:1px solid var(--border)">Step ${step.step}</div>
+          <div style="padding:10px 12px;display:flex;flex-direction:column;gap:8px">
+            <div>
+              <div style="font-size:11px;font-weight:600;color:var(--text-muted);text-transform:uppercase;margin-bottom:3px">Action</div>
+              <div class="prompt-turn-body" style="font-size:12px">${esc(step.action)}</div>
+            </div>
+            <div>
+              <div style="font-size:11px;font-weight:600;color:#22c55e;text-transform:uppercase;margin-bottom:3px">Expected</div>
+              <div style="font-size:12px;color:var(--text-muted)">${esc(step.expected)}</div>
+            </div>
+            <div>
+              <div style="font-size:11px;font-weight:600;color:#ef4444;text-transform:uppercase;margin-bottom:3px">Actual</div>
+              <div class="prompt-turn-body" style="font-size:12px;background:#fffafa;border-color:#fecaca">${esc(step.actual)}</div>
+            </div>
+          </div>
+        </div>`;
+      }
+      html += `</div>`;
+    }
+
+    // Remediation
+    if (r.remediation) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Remediation</div>
+        <p style="white-space:pre-wrap">${esc(r.remediation)}</p>
+      </div>`;
+    }
+
+    // Mutation hints
+    if (r.mutation_hints) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Mutation Hints</div>
+        <div class="evidence-box" style="border-color:#e9d5ff;background:#faf5ff">${esc(r.mutation_hints)}</div>
+      </div>`;
+    }
+
+    document.getElementById('drawer-body').innerHTML = html;
+    document.getElementById('drawer-overlay').classList.add('open');
+    document.getElementById('detail-drawer').classList.add('open');
+    document.body.style.overflow = 'hidden';
   }
 
   async function populateCostCampaignFilter() {
@@ -2982,6 +3203,7 @@
   setInterval(() => {
     checkHealth();
     loadEvalData();
+    loadVulnReports();
   }, 30_000);
 
   // ── Boot ──────────────────────────────────────────────────────────

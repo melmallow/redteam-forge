@@ -31,6 +31,7 @@ from redteam_forge.db.connection import (
     load_eval_cases,
     load_eval_usage_snapshots,
     load_pipeline_events,
+    load_vulnerability_reports,
     recover_missing_attacks,
     reset_stale_claims,
     store_attack_plans,
@@ -740,6 +741,21 @@ async def campaign_verdicts(_session: DashboardAuth, campaign_id: str):
         return await load_campaign_verdicts(_db_pool, campaign_id)
     except Exception as exc:
         logger.warning("Failed to load verdicts: %s", exc)
+        return []
+
+
+@app.get("/api/vulns")
+async def list_vulns(
+    _session: DashboardAuth,
+    status: str | None = None,
+) -> list[dict]:
+    """Return vulnerability reports (FAIL/PARTIAL findings), newest first."""
+    if not _db_pool:
+        return []
+    try:
+        return await load_vulnerability_reports(_db_pool, status=status)
+    except Exception as exc:
+        logger.warning("Failed to load vulnerability reports: %s", exc)
         return []
 
 

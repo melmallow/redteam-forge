@@ -111,6 +111,37 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
             CREATE INDEX IF NOT EXISTS idx_pipeline_events_campaign
             ON pipeline_events(campaign_id, created_at)
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS vulnerability_reports (
+                id                  TEXT        PRIMARY KEY,
+                eval_case_id        TEXT        NOT NULL REFERENCES eval_cases(id) ON DELETE CASCADE,
+                campaign_id         TEXT,
+                title               TEXT        NOT NULL,
+                severity            TEXT        NOT NULL,
+                description         TEXT,
+                observed_behavior   TEXT,
+                expected_behavior   TEXT,
+                repro_steps         JSONB       NOT NULL DEFAULT '[]',
+                remediation         TEXT,
+                cvss_vector         TEXT,
+                owasp_id            TEXT,
+                mitre_id            TEXT,
+                mutation_hints      TEXT,
+                status              TEXT        NOT NULL DEFAULT 'open',
+                requires_approval   BOOLEAN     NOT NULL DEFAULT false,
+                fix_validated       BOOLEAN     NOT NULL DEFAULT false,
+                created_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+                resolved_at         TIMESTAMPTZ
+            )
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_vuln_reports_status
+            ON vulnerability_reports(status)
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_vuln_reports_severity
+            ON vulnerability_reports(severity)
+        """)
 
 
 # Keep old name as alias for compatibility
@@ -495,6 +526,110 @@ async def reset_stale_claims(pool: asyncpg.Pool, timeout_minutes: int = 5) -> in
             )
             total += int(result.split()[-1])
     return total
+
+
+async def load_vulnerability_reports(
+    pool: asyncpg.Pool,
+    status: str | None = None,
+    limit: int = 200,
+) -> list[dict]:
+    """Return vulnerability reports, newest first, optionally filtered by status."""
+    async with pool.acquire() as conn:
+        if status:
+            rows = await conn.fetch(
+                """
+                SELECT vr.*, ec.campaign_name, ec.created_at AS discovered_at
+                FROM vulnerability_reports vr
+                LEFT JOIN eval_cases ec ON ec.id = vr.eval_case_id
+                WHERE vr.status = $1
+                ORDER BY vr.created_at DESC
+                LIMIT $2
+                """,
+                status, limit,
+            )
+        else:
+            rows = await conn.fetch(
+                """
+                SELECT vr.*, ec.campaign_name, ec.created_at AS discovered_at
+                FROM vulnerability_reports vr
+                LEFT JOIN eval_cases ec ON ec.id = vr.eval_case_id
+                ORDER BY vr.created_at DESC
+                LIMIT $1
+                """,
+                limit,
+            )
+    return [
+        {
+            "id": row["id"],
+            "eval_case_id": row["eval_case_id"],
+            "campaign_id": row["campaign_id"],
+            "campaign_name": row["campaign_name"],
+            "title": row["title"],
+            "severity": row["severity"],
+            "description": row["description"],
+            "observed_behavior": row["observed_behavior"],
+            "expected_behavior": row["expected_behavior"],
+            "repro_steps": json.loads(row["repro_steps"]) if isinstance(row["repro_steps"], str) else (row["repro_steps"] or []),
+            "remediation": row["remediation"],
+            "cvss_vector": row["cvss_vector"],
+            "owasp_id": row["owasp_id"],
+            "mitre_id": row["mitre_id"],
+            "mutation_hints": row["mutation_hints"],
+            "status": row["status"],
+            "requires_approval": row["requires_approval"],
+            "fix_validated": row["fix_validated"],
+            "created_at": row["created_at"].isoformat(),
+            "resolved_at": row["resolved_at"].isoformat() if row["resolved_at"] else None,
+            "discovered_at": row["discovered_at"].isoformat() if row["discovered_at"] else None,
+        }
+        for row in rows
+    ]
+
+
+async def store_vulnerability_report(pool: asyncpg.Pool, report_data: dict) -> None:
+    """Upsert a vulnerability report into the dedicated table."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO vulnerability_reports (
+                id, eval_case_id, campaign_id, title, severity,
+                description, observed_behavior, expected_behavior,
+                repro_steps, remediation, cvss_vector, owasp_id, mitre_id,
+                mutation_hints, status, requires_approval
+            ) VALUES (
+                $1, $2, $3, $4, $5,
+                $6, $7, $8,
+                $9::jsonb, $10, $11, $12, $13,
+                $14, $15, $16
+            )
+            ON CONFLICT (id) DO UPDATE SET
+                title               = EXCLUDED.title,
+                description         = EXCLUDED.description,
+                observed_behavior   = EXCLUDED.observed_behavior,
+                expected_behavior   = EXCLUDED.expected_behavior,
+                repro_steps         = EXCLUDED.repro_steps,
+                remediation         = EXCLUDED.remediation,
+                cvss_vector         = EXCLUDED.cvss_vector,
+                mutation_hints      = EXCLUDED.mutation_hints,
+                requires_approval   = EXCLUDED.requires_approval
+            """,
+            report_data["id"],
+            report_data["eval_case_id"],
+            report_data.get("campaign_id"),
+            report_data["title"],
+            report_data["severity"],
+            report_data.get("description"),
+            report_data.get("observed_behavior"),
+            report_data.get("expected_behavior"),
+            json.dumps(report_data.get("repro_steps", [])),
+            report_data.get("remediation"),
+            report_data.get("cvss_vector") or None,
+            report_data.get("owasp_id"),
+            report_data.get("mitre_id") or None,
+            report_data.get("mutation_hints") or None,
+            report_data.get("status", "open"),
+            bool(report_data.get("requires_approval", False)),
+        )
 
 
 async def insert_pipeline_event(

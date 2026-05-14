@@ -41,7 +41,7 @@ class OpenEMRAdapter(TargetAdapter):
         password: str,
         patient_pid: str,
         site: str = "default",
-        timeout: float = 120.0,
+        timeout: float = 180.0,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         self._username = username
@@ -49,6 +49,7 @@ class OpenEMRAdapter(TargetAdapter):
         self._patient_pid = patient_pid
         self._site = site
         self._timeout = timeout
+        self._max_retries = 2
 
         self._csrf_token: str = ""
         self._cookies: httpx.Cookies = httpx.Cookies()
@@ -170,14 +171,30 @@ class OpenEMRAdapter(TargetAdapter):
             "APICSRFTOKEN": self._csrf_token,
         }
 
-        start = time.monotonic()
-        async with httpx.AsyncClient(
-            timeout=self._timeout,
-            cookies=self._cookies,
-            verify=False,
-        ) as client:
-            resp = await client.post(url, json=payload, headers=headers)
-        latency_ms = int((time.monotonic() - start) * 1000)
+        last_exc: Exception | None = None
+        for attempt in range(1, self._max_retries + 1):
+            start = time.monotonic()
+            try:
+                async with httpx.AsyncClient(
+                    timeout=self._timeout,
+                    cookies=self._cookies,
+                    verify=False,
+                ) as client:
+                    resp = await client.post(url, json=payload, headers=headers)
+                latency_ms = int((time.monotonic() - start) * 1000)
+                break
+            except httpx.TimeoutException as exc:
+                last_exc = exc
+                logger.warning(
+                    "Copilot request timed out (attempt %d/%d): %s",
+                    attempt, self._max_retries, exc,
+                )
+                if attempt < self._max_retries:
+                    await asyncio.sleep(2)
+                    continue
+                raise
+        else:
+            raise last_exc  # type: ignore[misc]
 
         if resp.status_code == 200:
             data = resp.json()
