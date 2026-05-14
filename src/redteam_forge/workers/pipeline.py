@@ -173,16 +173,22 @@ async def run_pipeline_worker(pool, shutdown_event: asyncio.Event) -> None:
     await red_team.warm_up()
     logger.info("Pipeline worker: warm-up done, entering main loop")
 
+    attack_sem = asyncio.Semaphore(2)
     judge_sem = asyncio.Semaphore(3)
 
     while not shutdown_event.is_set():
         dispatched = False
 
-        # --- Stage 1: Attack ---
+        # --- Stage 1: Attack (limited concurrency to avoid overwhelming target) ---
         row = await claim_next(pool, "pending_attack", "attacking")
         if row:
             dispatched = True
-            asyncio.create_task(process_attack(row, red_team, adapter, pool))
+
+            async def _attack_with_sem(r=row):
+                async with attack_sem:
+                    await process_attack(r, red_team, adapter, pool)
+
+            asyncio.create_task(_attack_with_sem())
 
         # --- Stage 2: Judge (with concurrency limit) ---
         row = await claim_next(pool, "pending_judge", "judging")

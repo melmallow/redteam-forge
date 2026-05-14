@@ -10,6 +10,7 @@ tool-use ACLs, verification, and the sidecar layer.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 import time
@@ -52,11 +53,19 @@ class OpenEMRAdapter(TargetAdapter):
         self._csrf_token: str = ""
         self._cookies: httpx.Cookies = httpx.Cookies()
         self._authenticated: bool = False
+        self._auth_lock = asyncio.Lock()
 
     async def _ensure_authenticated(self) -> None:
         """Log in to OpenEMR and set up the session."""
         if self._authenticated:
             return
+        async with self._auth_lock:
+            if self._authenticated:
+                return
+            await self._do_authenticate()
+
+    async def _do_authenticate(self) -> None:
+        """Perform the actual login flow (called under lock)."""
 
         async with httpx.AsyncClient(
             timeout=self._timeout,
