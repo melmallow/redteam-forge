@@ -26,6 +26,7 @@ from redteam_forge.db.connection import (
     fail_stale_campaigns,
     get_pool,
     insert_pending_attack,
+    insert_pipeline_event,
     load_campaign_runs,
     load_campaign_verdicts,
     load_eval_cases,
@@ -35,6 +36,7 @@ from redteam_forge.db.connection import (
     load_vulnerability_reports,
     recover_missing_attacks,
     reset_stale_claims,
+    resume_campaign,
     store_attack_plans,
     store_eval_case,
     update_eval_status,
@@ -1362,7 +1364,7 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
                         }) + "\n"
                         break
                 except Exception:
-                    pass
+                    logger.debug("Failed to check campaign pause status")
 
             if completed >= total:
                 if _db_pool:
@@ -1397,9 +1399,12 @@ async def resume_campaign_endpoint(
     """Resume a paused campaign — re-queues skipped attacks."""
     if not _db_pool:
         raise HTTPException(status_code=503, detail="Database not available")
-    from redteam_forge.db.connection import resume_campaign as db_resume
-    from redteam_forge.db.connection import insert_pipeline_event
-    requeued = await db_resume(_db_pool, campaign_id)
+    requeued = await resume_campaign(_db_pool, campaign_id)
+    if requeued == -1:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Campaign {campaign_id} is not paused (or does not exist)",
+        )
     await insert_pipeline_event(
         _db_pool, campaign_id, "circuit_breaker", "resume",
         detail={"requeued_attacks": requeued},

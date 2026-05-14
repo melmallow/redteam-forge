@@ -1108,17 +1108,19 @@ async def load_campaign_health_data(pool: asyncpg.Pool, campaign_id: str) -> dic
 
 
 async def resume_campaign(pool: asyncpg.Pool, campaign_id: str) -> int:
-    """Resume a paused campaign. Returns count of attacks re-queued."""
+    """Resume a paused campaign. Returns count of attacks re-queued, or -1 if not paused."""
     async with pool.acquire() as conn:
-        await conn.execute(
+        result = await conn.execute(
             """
             UPDATE campaign_runs
             SET status = 'running',
                 summary = COALESCE(summary, '{}'::jsonb) - 'pause_reason'
-            WHERE id = $1
+            WHERE id = $1 AND status = 'paused'
             """,
             campaign_id,
         )
+        if result == "UPDATE 0":
+            return -1
         result = await conn.execute(
             """
             UPDATE eval_cases
