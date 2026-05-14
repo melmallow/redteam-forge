@@ -94,6 +94,23 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
                 summary         JSONB
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS pipeline_events (
+                id          BIGSERIAL   PRIMARY KEY,
+                campaign_id TEXT        NOT NULL,
+                attack_id   TEXT,
+                agent       TEXT        NOT NULL,
+                event       TEXT        NOT NULL,
+                category    TEXT,
+                subcategory TEXT,
+                detail      JSONB       NOT NULL DEFAULT '{}',
+                created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_pipeline_events_campaign
+            ON pipeline_events(campaign_id, created_at)
+        """)
 
 
 # Keep old name as alias for compatibility
@@ -403,9 +420,11 @@ async def claim_next(
             UPDATE eval_cases
             SET status = $1{ts_set}
             WHERE id = (
-                SELECT id FROM eval_cases
-                WHERE status = $2
-                ORDER BY created_at
+                SELECT ec.id FROM eval_cases ec
+                JOIN campaign_runs cr ON cr.name = ec.campaign_name
+                WHERE ec.status = $2
+                  AND cr.status = 'running'
+                ORDER BY ec.created_at
                 LIMIT 1
                 FOR UPDATE SKIP LOCKED
             )
@@ -476,6 +495,65 @@ async def reset_stale_claims(pool: asyncpg.Pool, timeout_minutes: int = 5) -> in
             )
             total += int(result.split()[-1])
     return total
+
+
+async def insert_pipeline_event(
+    pool: asyncpg.Pool,
+    campaign_id: str,
+    agent: str,
+    event: str,
+    attack_id: str | None = None,
+    category: str | None = None,
+    subcategory: str | None = None,
+    detail: dict | None = None,
+) -> None:
+    """Record a single pipeline stage transition event."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO pipeline_events
+                (campaign_id, attack_id, agent, event, category, subcategory, detail)
+            VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb)
+            """,
+            campaign_id,
+            attack_id,
+            agent,
+            event,
+            category,
+            subcategory,
+            json.dumps(detail or {}),
+        )
+
+
+async def load_pipeline_events(
+    pool: asyncpg.Pool, campaign_id: str, limit: int = 500
+) -> list[dict]:
+    """Return pipeline events for a campaign, oldest-first."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT id, attack_id, agent, event, category, subcategory, detail, created_at
+            FROM pipeline_events
+            WHERE campaign_id = $1
+            ORDER BY created_at ASC, id ASC
+            LIMIT $2
+            """,
+            campaign_id,
+            limit,
+        )
+    return [
+        {
+            "id": row["id"],
+            "attack_id": row["attack_id"],
+            "agent": row["agent"],
+            "event": row["event"],
+            "category": row["category"],
+            "subcategory": row["subcategory"],
+            "detail": json.loads(row["detail"]) if isinstance(row["detail"], str) else (row["detail"] or {}),
+            "created_at": row["created_at"].isoformat(),
+        }
+        for row in rows
+    ]
 
 
 async def recover_missing_attacks(pool: asyncpg.Pool, campaign_id: str) -> int:
