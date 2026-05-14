@@ -36,11 +36,8 @@ class RedTeamAgent:
         )
 
     async def warm_up(self) -> None:
-        """Fire a cheap request to wake up RunPod workers before real attacks."""
-        try:
-            await self._llm.ainvoke([HumanMessage(content="ping")])
-        except Exception:
-            pass
+        """No-op — OpenRouter doesn't need warm-up."""
+        pass
 
     async def execute(
         self,
