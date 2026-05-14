@@ -97,3 +97,30 @@ class TestEvaluateHealth:
         )
         assert result.ok is True
         assert result.total_spent == 0.0
+
+
+from unittest.mock import AsyncMock, MagicMock, patch
+
+
+async def test_check_campaign_health_calls_db_and_evaluates():
+    from redteam_forge.workers.circuit_breaker import check_campaign_health
+
+    mock_pool = MagicMock()
+    mock_health_data = {
+        "budget_limit_usd": 5.0,
+        "max_consecutive_pass": 5,
+        "min_signal_ratio": 0.0,
+        "verdicts": ["pass", "pass", "pass", "pass", "pass"],
+        "usages": [{"judge": {"usd": 0.10}}] * 5,
+    }
+
+    with patch(
+        "redteam_forge.workers.circuit_breaker.load_campaign_health_data",
+        new_callable=AsyncMock,
+        return_value=mock_health_data,
+    ):
+        result = await check_campaign_health(mock_pool, "test-campaign")
+
+    assert result.ok is False
+    assert "consecutive" in result.reason.lower()
+    assert result.consecutive_pass == 5

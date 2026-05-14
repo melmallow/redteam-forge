@@ -94,3 +94,18 @@ def evaluate_health(
         consecutive_pass=consecutive_pass,
         signal_ratio=round(signal_ratio, 4),
     )
+
+
+from redteam_forge.db.connection import load_campaign_health_data
+
+
+async def check_campaign_health(pool, campaign_id: str) -> CampaignHealth:
+    """Query DB and evaluate campaign health. Main entry point for pipeline."""
+    data = await load_campaign_health_data(pool, campaign_id)
+    return evaluate_health(
+        verdicts=data["verdicts"],
+        usages=data["usages"],
+        budget_limit_usd=data["budget_limit_usd"],
+        max_consecutive_pass=data["max_consecutive_pass"],
+        min_signal_ratio=data["min_signal_ratio"],
+    )
