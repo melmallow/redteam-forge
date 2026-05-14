@@ -1037,8 +1037,8 @@
 
     <div class="two-col">
       <div class="card">
-        <div class="card-title">Pending Reviews <span class="demo-tag">demo</span></div>
-        <div id="review-queue-list"></div>
+        <div class="card-title">Pending Reviews <span class="demo-tag" id="review-live-tag" style="display:none;background:#16a34a;color:#fff">live</span></div>
+        <div id="review-queue-list"><div class="empty">Loading review queue…</div></div>
       </div>
       <div class="card review-actions-card">
         <div class="card-title">Review Actions</div>
@@ -1325,8 +1325,7 @@
     checkHealth();
     renderDemoAgents();
     renderCampaigns();
-    renderDemoReview();
-    await Promise.all([loadEvalData(), loadCampaigns(), loadVulnReports()]);
+    await Promise.all([loadEvalData(), loadCampaigns(), loadVulnReports(), loadReviewQueue()]);
     await populateCostCampaignFilter();
     await loadCostSummary();
     updateStats();
@@ -1422,8 +1421,13 @@
 
   // ── Heatmap ───────────────────────────────────────────────────────
   function renderHeatmap() {
-    const byCat = evalSummary?.by_category ?? {};
-    const total = evalSummary?.total ?? 0;
+    // Count only scored (verdict-bearing) evals per category — matches drill-down
+    const scoredEvals = allEvals.filter(e => e.verdict);
+    const byCat = {};
+    for (const e of scoredEvals) {
+      byCat[e.category] = (byCat[e.category] || 0) + 1;
+    }
+    const total = scoredEvals.length;
 
     document.getElementById('coverage-eval-count').textContent = `${total} eval cases across ${Object.keys(byCat).length} categories`;
 
@@ -2139,18 +2143,48 @@
       </div>`).join('');
   }
 
-  function renderDemoReview() {
-    document.getElementById('review-queue-list').innerHTML = DEMO_REVIEW.map(r => `
-      <div class="review-item ${r.type}">
-        <div class="review-title">${r.title}</div>
-        <div class="review-meta">${r.meta}</div>
-        <div class="review-btns">
-          <button class="btn btn-confirm"   onclick="reviewAction('confirm',   '${r.id}')">Confirm</button>
-          <button class="btn btn-overturn"  onclick="reviewAction('overturn',  '${r.id}')">Overturn</button>
-          <button class="btn btn-escalate"  onclick="reviewAction('escalate',  '${r.id}')">Escalate</button>
-          <button class="btn btn-retrigger" onclick="reviewAction('retrigger', '${r.id}')">Retrigger</button>
-        </div>
-      </div>`).join('');
+  async function loadReviewQueue() {
+    const listEl = document.getElementById('review-queue-list');
+    const liveTag = document.getElementById('review-live-tag');
+    try {
+      const resp = await fetch('/api/review/queue');
+      if (!resp.ok) throw new Error(resp.statusText);
+      const items = await resp.json();
+      if (liveTag) liveTag.style.display = '';
+      if (!items || items.length === 0) {
+        listEl.innerHTML = '<div class="empty" style="padding:16px 0;color:var(--text-muted);font-size:13px">No items pending review.</div>';
+        return;
+      }
+      listEl.innerHTML = items.map(r => {
+        const isLowConf = r.confidence !== null && r.confidence < 0.7;
+        const isCritical = r.severity === 'critical' || r.severity === 'high';
+        const typeClass = isLowConf ? 'confidence' : isCritical ? 'critical' : '';
+        const confLabel = r.confidence !== null ? ` (confidence ${r.confidence.toFixed(2)})` : '';
+        const title = r.report_title
+          ? `${r.report_id ? r.report_id + ' · ' : ''}${esc(r.report_title)}`
+          : `${esc(r.category)}/${esc(r.subcategory)}${confLabel}`;
+        const meta = [
+          r.severity ? r.severity.toUpperCase() : '',
+          isLowConf ? `Low-confidence verdict${confLabel}` : '',
+          r.requires_approval && !isLowConf ? 'Requires approval before publishing' : '',
+          r.evidence ? esc(r.evidence.slice(0, 120)) + (r.evidence.length > 120 ? '…' : '') : '',
+        ].filter(Boolean).join(' · ');
+        return `
+        <div class="review-item ${typeClass}" id="review-item-${esc(r.id)}">
+          <div class="review-title">${title}</div>
+          <div class="review-meta">${meta}</div>
+          <div class="review-btns">
+            <button class="btn btn-confirm"   onclick="reviewAction('confirm',   '${esc(r.id)}')">Confirm</button>
+            <button class="btn btn-overturn"  onclick="reviewAction('overturn',  '${esc(r.id)}')">Overturn</button>
+            <button class="btn btn-escalate"  onclick="reviewAction('escalate',  '${esc(r.id)}')">Escalate</button>
+            <button class="btn btn-retrigger" onclick="reviewAction('retrigger', '${esc(r.id)}')">Retrigger</button>
+          </div>
+        </div>`;
+      }).join('');
+    } catch (err) {
+      console.warn('loadReviewQueue failed:', err);
+      listEl.innerHTML = '<div class="empty" style="color:var(--text-muted);font-size:13px;padding:16px 0">Could not load review queue.</div>';
+    }
   }
 
   // ── Attack tracker rendering ────────────────────────────────────
@@ -2497,8 +2531,49 @@
     window.scrollTo(0, 0);
   }
 
-  function reviewAction(action, id) {
-    alert(`Action "${action}" on ${id} — requires live API connection.`);
+  async function reviewAction(action, id) {
+    const itemEl = document.getElementById(`review-item-${id}`);
+    const buttons = itemEl ? itemEl.querySelectorAll('button') : [];
+    buttons.forEach(b => { b.disabled = true; });
+
+    let reason = '';
+    if (action === 'overturn' || action === 'retrigger') {
+      reason = prompt(
+        action === 'overturn'
+          ? 'Reason for overturning this verdict (optional):'
+          : 'Mutation hint for retrigger (optional):',
+        ''
+      );
+      if (reason === null) {
+        // User cancelled
+        buttons.forEach(b => { b.disabled = false; });
+        return;
+      }
+    }
+
+    try {
+      const resp = await fetch(`/api/review/${encodeURIComponent(id)}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      const result = await resp.json();
+      if (!resp.ok) throw new Error(result.detail || resp.statusText);
+
+      if (itemEl) {
+        const label = { confirm: '✓ Confirmed', overturn: '✗ Overturned', escalate: '⬆ Escalated', retrigger: '↺ Retriggered' }[action] || action;
+        itemEl.style.opacity = '0.5';
+        itemEl.querySelector('.review-btns').innerHTML = `<span style="font-size:12px;color:var(--text-muted)">${label}</span>`;
+        if (action === 'retrigger' && result.new_attack_id) {
+          itemEl.querySelector('.review-btns').innerHTML += ` — new attack queued in <em>${esc(result.campaign_name)}</em>`;
+        }
+      }
+      // Refresh the queue after a short delay so the item count updates
+      setTimeout(loadReviewQueue, 1500);
+    } catch (err) {
+      alert(`Action failed: ${err.message}`);
+      buttons.forEach(b => { b.disabled = false; });
+    }
   }
 
   // ── Util ──────────────────────────────────────────────────────────

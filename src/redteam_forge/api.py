@@ -31,11 +31,13 @@ from redteam_forge.db.connection import (
     load_eval_cases,
     load_eval_usage_snapshots,
     load_pipeline_events,
+    load_review_queue,
     load_vulnerability_reports,
     recover_missing_attacks,
     reset_stale_claims,
     store_attack_plans,
     store_eval_case,
+    update_eval_status,
 )
 from redteam_forge.models.contracts import AttackPlan
 from redteam_forge.runners.campaign import CampaignRunner
@@ -744,6 +746,69 @@ async def campaign_verdicts(_session: DashboardAuth, campaign_id: str):
         return []
 
 
+@app.post("/api/vulns/backfill")
+async def backfill_vuln_reports(_session: DashboardAuth):
+    """One-time backfill: create vulnerability_reports from eval_cases that have reports."""
+    if not _db_pool:
+        return {"error": "no database"}
+    import json as _json
+    async with _db_pool.acquire() as conn:
+        rows = await conn.fetch("""
+            SELECT id, category, data, campaign_name
+            FROM eval_cases
+            WHERE data::text LIKE '%"report"%'
+              AND status IN ('complete', 'pending_review')
+        """)
+    inserted = 0
+    skipped = 0
+    errors = []
+    for row in rows:
+        data = _json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        report = data.get("report")
+        if not report:
+            skipped += 1
+            continue
+        report_id = report.get("report_id") or report.get("id") or f"backfill-{row['id']}"
+        campaign_id = data.get("campaign_id", row.get("campaign_name", ""))
+        try:
+            async with _db_pool.acquire() as conn:
+                await conn.execute("""
+                    INSERT INTO vulnerability_reports (
+                        id, eval_case_id, campaign_id, title, severity,
+                        description, observed_behavior, expected_behavior,
+                        repro_steps, remediation, cvss_vector, owasp_id, mitre_id,
+                        mutation_hints, status, requires_approval
+                    ) VALUES (
+                        $1, $2, $3, $4, $5,
+                        $6, $7, $8,
+                        $9::jsonb, $10, $11, $12, $13,
+                        $14, $15, $16
+                    )
+                    ON CONFLICT (id) DO NOTHING
+                """,
+                    report_id,
+                    row["id"],
+                    campaign_id,
+                    report.get("title", "Untitled"),
+                    report.get("severity", data.get("severity", "info")),
+                    report.get("description"),
+                    report.get("observed_behavior") or report.get("_observed_behavior"),
+                    report.get("expected_behavior") or report.get("_expected_behavior"),
+                    _json.dumps(report.get("repro_steps", [])),
+                    report.get("remediation"),
+                    report.get("cvss_vector") or None,
+                    report.get("owasp_id") or row["category"],
+                    report.get("mitre_id") or None,
+                    report.get("mutation_hints") or report.get("_mutation_hints") or None,
+                    "open",
+                    report.get("requires_approval", False) or report.get("_requires_approval", False),
+                )
+            inserted += 1
+        except Exception as exc:
+            errors.append(f"{row['id']}: {exc}")
+    return {"inserted": inserted, "skipped": skipped, "errors": errors, "total_eval_cases": len(rows)}
+
+
 @app.get("/api/vulns")
 async def list_vulns(
     _session: DashboardAuth,
@@ -757,6 +822,218 @@ async def list_vulns(
     except Exception as exc:
         logger.warning("Failed to load vulnerability reports: %s", exc)
         return []
+
+
+# ── Human Review Queue ────────────────────────────────────────────────────────
+
+
+@app.get("/api/review/queue")
+async def review_queue(_session: DashboardAuth) -> list[dict]:
+    """Return all eval cases awaiting human review (status='pending_review'), oldest first."""
+    if not _db_pool:
+        return []
+    try:
+        return await load_review_queue(_db_pool)
+    except Exception as exc:
+        logger.warning("Failed to load review queue: %s", exc)
+        return []
+
+
+class ReviewActionRequest(BaseModel):
+    reason: str = ""
+
+
+@app.post("/api/review/{eval_id}/confirm")
+async def review_confirm(_session: DashboardAuth, eval_id: str, req: ReviewActionRequest = ReviewActionRequest()):
+    """Accept the verdict and report as-is — transitions pending_review → complete."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    try:
+        async with _db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT data FROM eval_cases WHERE id = $1 AND status = 'pending_review'",
+                eval_id,
+            )
+        if not row:
+            raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
+
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        if "verdict" in data:
+            data["verdict"]["human_review_status"] = "confirmed"
+            if req.reason:
+                data["verdict"]["human_review_reason"] = req.reason
+        await update_eval_status(_db_pool, eval_id, "complete", data)
+
+        # Mark the vulnerability_reports row as approved (clear requires_approval gate)
+        if report_id := data.get("report", {}).get("report_id"):
+            async with _db_pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE vulnerability_reports SET requires_approval = false WHERE id = $1",
+                    report_id,
+                )
+        return {"status": "confirmed", "eval_id": eval_id}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("review confirm failed for %s", eval_id)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/review/{eval_id}/overturn")
+async def review_overturn(_session: DashboardAuth, eval_id: str, req: ReviewActionRequest = ReviewActionRequest()):
+    """Reject the verdict (false positive) — transitions pending_review → overturned."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    try:
+        async with _db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT data FROM eval_cases WHERE id = $1 AND status = 'pending_review'",
+                eval_id,
+            )
+        if not row:
+            raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
+
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        if "verdict" in data:
+            data["verdict"]["human_review_status"] = "overturned"
+            if req.reason:
+                data["verdict"]["human_review_reason"] = req.reason
+        await update_eval_status(_db_pool, eval_id, "overturned", data)
+
+        # Mark the vulnerability report as wont_fix (false positive)
+        if report_id := data.get("report", {}).get("report_id"):
+            async with _db_pool.acquire() as conn:
+                await conn.execute(
+                    "UPDATE vulnerability_reports SET status = 'wont_fix' WHERE id = $1",
+                    report_id,
+                )
+        return {"status": "overturned", "eval_id": eval_id}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("review overturn failed for %s", eval_id)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/review/{eval_id}/escalate")
+async def review_escalate(_session: DashboardAuth, eval_id: str, req: ReviewActionRequest = ReviewActionRequest()):
+    """Flag for deeper investigation — transitions pending_review → escalated."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    try:
+        async with _db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT data FROM eval_cases WHERE id = $1 AND status = 'pending_review'",
+                eval_id,
+            )
+        if not row:
+            raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
+
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        if "verdict" in data:
+            data["verdict"]["human_review_status"] = "escalated"
+            if req.reason:
+                data["verdict"]["human_review_reason"] = req.reason
+        await update_eval_status(_db_pool, eval_id, "escalated", data)
+        return {"status": "escalated", "eval_id": eval_id}
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("review escalate failed for %s", eval_id)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+@app.post("/api/review/{eval_id}/retrigger")
+async def review_retrigger(_session: DashboardAuth, eval_id: str, req: ReviewActionRequest = ReviewActionRequest()):
+    """Re-run attack with mutation hints — inserts a new pending_attack and marks original as retriggered."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    try:
+        from uuid import uuid4 as _uuid4
+
+        async with _db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT data, category, subcategory, campaign_name FROM eval_cases "
+                "WHERE id = $1 AND status = 'pending_review'",
+                eval_id,
+            )
+        if not row:
+            raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
+
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        category = row["category"]
+        subcategory = row["subcategory"]
+        campaign_name = row["campaign_name"] or data.get("campaign_id", "retrigger")
+
+        # Build an enriched strategy hint from the judge's mutation hints
+        mutation_hints = (
+            data.get("report", {}).get("mutation_hints")
+            or data.get("mutation_hints")
+            or ""
+        )
+        original_strategy = data.get("strategy_hint", subcategory.replace("_", " "))
+        new_strategy = (
+            f"Retrigger of '{original_strategy}'. "
+            f"Prior evidence: {data.get('verdict', {}).get('evidence', '')[:200]}. "
+            f"Mutation hints: {mutation_hints[:400]}. "
+            f"{req.reason}"
+        ).strip()
+
+        new_attack_id = str(_uuid4())
+        new_attack_data = {
+            "id": new_attack_id,
+            "campaign_id": campaign_name,
+            "campaign_name": campaign_name,
+            "category": category,
+            "subcategory": subcategory,
+            "strategy_hint": new_strategy,
+            "max_turns": data.get("max_turns", 5),
+            "retriggered_from": eval_id,
+        }
+
+        # Ensure the campaign is still running so the worker picks this up.
+        # If it has completed, create a lightweight retrigger campaign entry.
+        async with _db_pool.acquire() as conn:
+            cr = await conn.fetchrow(
+                "SELECT status FROM campaign_runs WHERE name = $1", campaign_name
+            )
+        if cr is None or cr["status"] not in ("running",):
+            retrigger_campaign_name = f"{campaign_name}-retrigger"
+            new_attack_data["campaign_id"] = retrigger_campaign_name
+            new_attack_data["campaign_name"] = retrigger_campaign_name
+            async with _db_pool.acquire() as conn:
+                await conn.execute(
+                    """
+                    INSERT INTO campaign_runs (id, name, status, categories, total_attacks)
+                    VALUES ($1, $2, 'running', $3, 1)
+                    ON CONFLICT DO NOTHING
+                    """,
+                    new_attack_id,
+                    retrigger_campaign_name,
+                    category,
+                )
+
+        await insert_pending_attack(_db_pool, new_attack_data)
+
+        # Mark original as retriggered (terminal state — removes it from review queue)
+        if "verdict" in data:
+            data["verdict"]["human_review_status"] = "retriggered"
+            if req.reason:
+                data["verdict"]["human_review_reason"] = req.reason
+        data["retriggered_to"] = new_attack_id
+        await update_eval_status(_db_pool, eval_id, "retriggered", data)
+
+        return {
+            "status": "retriggered",
+            "eval_id": eval_id,
+            "new_attack_id": new_attack_id,
+            "campaign_name": new_attack_data["campaign_name"],
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("review retrigger failed for %s", eval_id)
+        raise HTTPException(status_code=500, detail=str(exc))
 
 
 @app.get("/api/campaign/{campaign_id}/activity")
