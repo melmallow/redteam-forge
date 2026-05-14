@@ -509,6 +509,13 @@
       font-family: monospace;
       color: #475569;
     }
+    .activity-link {
+      color: var(--primary);
+      text-decoration: none;
+      cursor: pointer;
+      border-bottom: 1px dashed currentColor;
+    }
+    .activity-link:hover { opacity: 0.75; }
 
     .projected-table { width: 100%; }
     .projected-table td { padding: 8px 0; font-size: 13px; border-bottom: 1px solid var(--border); }
@@ -881,10 +888,10 @@
         </div>
         <div id="campaign-results" style="margin-top:16px"></div>
         <div id="campaign-view-results" style="display:none;margin-top:8px;position:relative">
-          <a id="campaign-view-link" href="#vulns" data-ready="false"
+          <a id="campaign-view-link" href="#activity" data-ready="false"
              style="font-size:13px;font-weight:600;color:var(--text-muted);text-decoration:none;opacity:0.5;cursor:default;position:relative"
-             onclick="event.preventDefault(); if (this.dataset.ready === 'true') viewCampaignResults(this.dataset.campaign)">
-            View Results →
+             onclick="event.preventDefault(); if (this.dataset.ready === 'true') viewCampaignActivity(this.dataset.campaign)">
+            View Agent Activity →
             <span id="campaign-view-tip" style="display:none;position:absolute;left:100%;top:50%;transform:translateY(-50%);margin-left:8px;
               background:#334155;color:#fff;font-size:11px;font-weight:400;padding:3px 8px;border-radius:4px;white-space:nowrap">
               Results in progress
@@ -2531,6 +2538,22 @@
     window.scrollTo(0, 0);
   }
 
+  // Switch to Agent Activity tab and pre-select the given campaign by name
+  async function viewCampaignActivity(campaignName) {
+    showTab('activity');
+    await populateActivityCampaignSelect();
+    const sel = document.getElementById('activity-campaign-select');
+    for (const opt of sel.options) {
+      if (opt.value && opt.textContent.startsWith(campaignName)) {
+        sel.value = opt.value;
+        _activityCampaignId = opt.value;
+        startActivityRefresh();
+        break;
+      }
+    }
+    window.scrollTo(0, 0);
+  }
+
   async function reviewAction(action, id) {
     const itemEl = document.getElementById(`review-item-${id}`);
     const buttons = itemEl ? itemEl.querySelectorAll('button') : [];
@@ -3157,25 +3180,51 @@
     for (const [attackId, lane] of Object.entries(lanes)) {
       const shortId = attackId.slice(0, 8);
       const catLabel = [lane.category, (lane.subcategory || '').replace(/_/g, ' ')].filter(Boolean).join(' / ');
+      // Category label links to vulns filtered by LLM category
+      const catLink = lane.category
+        ? `<a href="#vulns" class="activity-link" onclick="event.preventDefault();viewVulnsByCategory('${esc(lane.category)}')">${esc(catLabel)}</a>`
+        : esc(catLabel);
       html += `
         <div style="border:1px solid var(--border);border-radius:8px;margin:6px 0;overflow:hidden">
           <div style="background:var(--surface-raised,#f8fafc);padding:8px 14px;font-size:12px;font-weight:600;color:var(--text);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px">
             <span style="font-family:monospace;color:var(--text-muted)">${shortId}</span>
-            <span style="color:var(--primary)">${esc(catLabel)}</span>
+            <span style="color:var(--primary)">${catLink}</span>
           </div>
           <div style="padding:0 14px">`;
 
       for (const ev of lane.events) {
         const meta = AGENT_META[ev.agent] || { label: ev.agent, color: '#94a3b8' };
+        // detailParts may contain raw HTML for linked items
         const detailParts = [];
         if (ev.detail) {
-          if (ev.detail.turns_used != null)  detailParts.push(`${ev.detail.turns_used} turns`);
-          if (ev.detail.tokens_used != null) detailParts.push(`${ev.detail.tokens_used} tokens`);
-          if (ev.detail.verdict)             detailParts.push(`verdict: ${ev.detail.verdict}`);
-          if (ev.detail.severity)            detailParts.push(`severity: ${ev.detail.severity}`);
-          if (ev.detail.confidence != null)  detailParts.push(`conf: ${(ev.detail.confidence * 100).toFixed(0)}%`);
-          if (ev.detail.report_id)           detailParts.push(`report: ${ev.detail.report_id}`);
-          if (ev.detail.error)               detailParts.push(`⚠ ${ev.detail.error}`);
+          if (ev.detail.turns_used != null)
+            detailParts.push(`${ev.detail.turns_used} turns`);
+          if (ev.detail.tokens_used != null)
+            detailParts.push(`<a href="#costs" class="activity-link" onclick="event.preventDefault();showTab('costs')">${ev.detail.tokens_used} tokens</a>`);
+          if (ev.detail.verdict) {
+            const v = ev.detail.verdict;
+            detailParts.push(`verdict: ${
+              (v === 'fail' || v === 'partial')
+                ? `<a href="#vulns" class="activity-link" onclick="event.preventDefault();viewVulnsByVerdict('${esc(v)}')">${esc(v)}</a>`
+                : esc(v)
+            }`);
+          }
+          if (ev.detail.severity) {
+            const s = ev.detail.severity;
+            detailParts.push(`severity: ${
+              s !== 'info'
+                ? `<a href="#vulns" class="activity-link" onclick="event.preventDefault();viewVulnsBySeverity('${esc(s)}')">${esc(s)}</a>`
+                : esc(s)
+            }`);
+          }
+          if (ev.detail.confidence != null)
+            detailParts.push(`conf: ${(ev.detail.confidence * 100).toFixed(0)}%`);
+          if (ev.detail.report_id) {
+            const rid = ev.detail.report_id;
+            detailParts.push(`report: <a href="#vulns" class="activity-link" style="font-family:monospace" onclick="event.preventDefault();openVulnByReportId('${esc(rid).replace(/'/g, "\\'")}')">${esc(rid)}</a>`);
+          }
+          if (ev.detail.error)
+            detailParts.push(`⚠ ${esc(ev.detail.error)}`);
         }
         html += `
             <div style="display:flex;align-items:flex-start;gap:12px;padding:7px 0;border-bottom:1px solid var(--border)">
@@ -3184,7 +3233,7 @@
                 <span style="width:7px;height:7px;border-radius:50%;background:${meta.color};flex-shrink:0"></span>${meta.label}
               </span>
               <span style="font-size:12px;color:${EVENT_COLOR[ev.event] || 'var(--text)'};font-weight:500;min-width:60px">${EVENT_ICON[ev.event] || ''} ${ev.event}</span>
-              ${detailParts.length ? `<span style="font-size:11px;color:var(--text-muted)">${esc(detailParts.join(' · '))}</span>` : ''}
+              ${detailParts.length ? `<span style="font-size:11px;color:var(--text-muted)">${detailParts.join(' · ')}</span>` : ''}
             </div>`;
       }
 
@@ -3193,6 +3242,39 @@
 
     html += '</div>';
     el.innerHTML = html;
+  }
+
+  // ── Activity timeline navigation helpers ─────────────────────────────────
+
+  // Open a specific vulnerability report by its report ID (switches to vulns tab)
+  async function openVulnByReportId(reportId) {
+    showTab('vulns');
+    if (!window._vulnReportRows || window._vulnReportRows.length === 0) {
+      await loadVulnReports();
+    }
+    const idx = (window._vulnReportRows || []).findIndex(r => r.id === reportId);
+    if (idx >= 0) setTimeout(() => openVulnReportDrawer(idx), 80);
+  }
+
+  // Navigate to vulnerability reports filtered by severity
+  function viewVulnsBySeverity(severity) {
+    showTab('vulns');
+    document.getElementById('filter-severity').value = severity;
+    renderVulns();
+  }
+
+  // Navigate to vulnerability reports filtered by verdict
+  function viewVulnsByVerdict(verdict) {
+    showTab('vulns');
+    document.getElementById('filter-verdict').value = verdict;
+    renderVulns();
+  }
+
+  // Navigate to vulnerability reports filtered by LLM category (e.g. "LLM01")
+  function viewVulnsByCategory(category) {
+    showTab('vulns');
+    document.getElementById('filter-category').value = category;
+    renderVulns();
   }
 
   async function loadActivityEvents() {

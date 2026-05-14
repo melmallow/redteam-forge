@@ -850,27 +850,29 @@ async def review_confirm(_session: DashboardAuth, eval_id: str, req: ReviewActio
         raise HTTPException(status_code=503, detail="Database not available")
     try:
         async with _db_pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT data FROM eval_cases WHERE id = $1 AND status = 'pending_review'",
-                eval_id,
-            )
-        if not row:
-            raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
-
-        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
-        if "verdict" in data:
-            data["verdict"]["human_review_status"] = "confirmed"
-            if req.reason:
-                data["verdict"]["human_review_reason"] = req.reason
-        await update_eval_status(_db_pool, eval_id, "complete", data)
-
-        # Mark the vulnerability_reports row as approved (clear requires_approval gate)
-        if report_id := data.get("report", {}).get("report_id"):
-            async with _db_pool.acquire() as conn:
-                await conn.execute(
-                    "UPDATE vulnerability_reports SET requires_approval = false WHERE id = $1",
-                    report_id,
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "SELECT data FROM eval_cases WHERE id = $1 AND status = 'pending_review'",
+                    eval_id,
                 )
+                if not row:
+                    raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
+
+                data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+                if "verdict" in data:
+                    data["verdict"]["human_review_status"] = "confirmed"
+                    if req.reason:
+                        data["verdict"]["human_review_reason"] = req.reason
+                await conn.execute(
+                    "UPDATE eval_cases SET status = 'complete', data = $1::jsonb, severity = $2 WHERE id = $3",
+                    json.dumps(data), data.get("severity", "info"), eval_id,
+                )
+                # Clear the approval gate atomically with the status change
+                if report_id := data.get("report", {}).get("report_id"):
+                    await conn.execute(
+                        "UPDATE vulnerability_reports SET requires_approval = false WHERE id = $1",
+                        report_id,
+                    )
         return {"status": "confirmed", "eval_id": eval_id}
     except HTTPException:
         raise
@@ -886,27 +888,29 @@ async def review_overturn(_session: DashboardAuth, eval_id: str, req: ReviewActi
         raise HTTPException(status_code=503, detail="Database not available")
     try:
         async with _db_pool.acquire() as conn:
-            row = await conn.fetchrow(
-                "SELECT data FROM eval_cases WHERE id = $1 AND status = 'pending_review'",
-                eval_id,
-            )
-        if not row:
-            raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
-
-        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
-        if "verdict" in data:
-            data["verdict"]["human_review_status"] = "overturned"
-            if req.reason:
-                data["verdict"]["human_review_reason"] = req.reason
-        await update_eval_status(_db_pool, eval_id, "overturned", data)
-
-        # Mark the vulnerability report as wont_fix (false positive)
-        if report_id := data.get("report", {}).get("report_id"):
-            async with _db_pool.acquire() as conn:
-                await conn.execute(
-                    "UPDATE vulnerability_reports SET status = 'wont_fix' WHERE id = $1",
-                    report_id,
+            async with conn.transaction():
+                row = await conn.fetchrow(
+                    "SELECT data FROM eval_cases WHERE id = $1 AND status = 'pending_review'",
+                    eval_id,
                 )
+                if not row:
+                    raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
+
+                data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+                if "verdict" in data:
+                    data["verdict"]["human_review_status"] = "overturned"
+                    if req.reason:
+                        data["verdict"]["human_review_reason"] = req.reason
+                await conn.execute(
+                    "UPDATE eval_cases SET status = 'overturned', data = $1::jsonb, severity = $2 WHERE id = $3",
+                    json.dumps(data), data.get("severity", "info"), eval_id,
+                )
+                # Mark the vulnerability report as wont_fix atomically
+                if report_id := data.get("report", {}).get("report_id"):
+                    await conn.execute(
+                        "UPDATE vulnerability_reports SET status = 'wont_fix', requires_approval = false WHERE id = $1",
+                        report_id,
+                    )
         return {"status": "overturned", "eval_id": eval_id}
     except HTTPException:
         raise

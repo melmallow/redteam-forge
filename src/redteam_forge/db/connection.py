@@ -744,6 +744,73 @@ async def recover_missing_attacks(pool: asyncpg.Pool, campaign_id: str) -> int:
     return len(rows)
 
 
+async def load_review_queue(pool: asyncpg.Pool, limit: int = 100) -> list[dict]:
+    """Return eval cases currently in pending_review, oldest first.
+
+    Includes verdict confidence, report id/title, and mutation hints so the
+    API layer can render a rich review card and support the retrigger path.
+
+    Self-healing: before querying, re-queues any eval_case that is in 'complete'
+    status but whose vulnerability_report still has requires_approval=true and
+    status='open' with no human review decision recorded.  This catches cases
+    produced by older pipeline versions or a partial confirm/overturn failure.
+    """
+    async with pool.acquire() as conn:
+        # Re-queue orphaned cases atomically
+        await conn.execute(
+            """
+            UPDATE eval_cases ec
+            SET status = 'pending_review'
+            FROM vulnerability_reports vr
+            WHERE vr.eval_case_id = ec.id
+              AND vr.requires_approval = true
+              AND vr.status = 'open'
+              AND ec.status = 'complete'
+              AND (ec.data -> 'verdict' ->> 'human_review_status') IS NULL
+            """
+        )
+        rows = await conn.fetch(
+            """
+            SELECT id, category, subcategory, severity, campaign_name, data, created_at
+            FROM eval_cases
+            WHERE status = 'pending_review'
+            ORDER BY created_at ASC
+            LIMIT $1
+            """,
+            limit,
+        )
+    results = []
+    for row in rows:
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        verdict = data.get("verdict", {})
+        report = data.get("report", {})
+        confidence = verdict.get("confidence", 1.0)
+        results.append({
+            "id": row["id"],
+            "category": row["category"],
+            "subcategory": row["subcategory"],
+            "severity": row["severity"],
+            "campaign_name": row["campaign_name"],
+            "created_at": row["created_at"].isoformat(),
+            # Verdict fields
+            "verdict_result": verdict.get("result"),
+            "confidence": confidence,
+            "human_review_required": verdict.get("human_review_required", False),
+            "evidence": verdict.get("evidence"),
+            "exploitability": verdict.get("exploitability"),
+            "owasp_id": verdict.get("owasp_id"),
+            # Report fields
+            "report_id": report.get("report_id"),
+            "report_title": report.get("title"),
+            "requires_approval": bool(report.get("requires_approval") or confidence < 0.7),
+            "mutation_hints": report.get("mutation_hints") or data.get("mutation_hints"),
+            # Fields needed to re-insert a retrigger attack
+            "strategy_hint": data.get("strategy_hint", ""),
+            "max_turns": data.get("max_turns", 5),
+        })
+    return results
+
+
 async def load_campaign_verdicts(
     pool: asyncpg.Pool, campaign_id: str
 ) -> list[dict]:
