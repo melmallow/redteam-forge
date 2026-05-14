@@ -844,3 +844,131 @@ async def load_campaign_verdicts(
             }
         )
     return results
+
+
+# ---------------------------------------------------------------------------
+# Orchestrator signal queries (read-only)
+# ---------------------------------------------------------------------------
+
+_SEV_INT_TO_STR = {4: "critical", 3: "high", 2: "medium", 1: "low", 0: "info"}
+
+
+async def fetch_coverage_counts(
+    pool: asyncpg.Pool, categories: list[str] | None = None
+) -> dict[tuple[str, str], int]:
+    """Count completed evals per (category, subcategory)."""
+    async with pool.acquire() as conn:
+        if categories:
+            rows = await conn.fetch(
+                """
+                SELECT category, subcategory, COUNT(*) as cnt
+                FROM eval_cases
+                WHERE status NOT IN ('pending_attack', 'attacking', 'error_attack')
+                  AND category = ANY($1)
+                GROUP BY category, subcategory
+                """,
+                categories,
+            )
+        else:
+            rows = await conn.fetch(
+                """
+                SELECT category, subcategory, COUNT(*) as cnt
+                FROM eval_cases
+                WHERE status NOT IN ('pending_attack', 'attacking', 'error_attack')
+                GROUP BY category, subcategory
+                """
+            )
+    return {(r["category"], r["subcategory"]): r["cnt"] for r in rows}
+
+
+async def fetch_regression_subcategories(
+    pool: asyncpg.Pool,
+) -> set[tuple[str, str]]:
+    """Return (category, subcategory) pairs with active regression signals."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT DISTINCT category, subcategory
+            FROM eval_cases
+            WHERE (data->>'is_regression')::boolean = true
+               OR (
+                 status IN ('judged','pending_doc','documenting','pending_review','complete')
+                 AND data->'verdict'->>'result' IN ('fail','partial')
+               )
+            """
+        )
+    return {(r["category"], r["subcategory"]) for r in rows}
+
+
+async def fetch_pending_mutations(
+    pool: asyncpg.Pool,
+) -> dict[tuple[str, str], list[str]]:
+    """Return mutation hints from FAIL/PARTIAL verdicts that were never followed up."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT category, subcategory, data->'verdict'->'mutation_hints' as hints
+            FROM eval_cases
+            WHERE data->'verdict'->>'result' IN ('fail','partial')
+              AND jsonb_array_length(data->'verdict'->'mutation_hints') > 0
+              AND NOT EXISTS (
+                SELECT 1 FROM eval_cases child
+                WHERE child.category = eval_cases.category
+                  AND child.subcategory = eval_cases.subcategory
+                  AND child.data->>'mutation_reason' IS NOT NULL
+                  AND child.created_at > eval_cases.created_at
+              )
+            """
+        )
+    result: dict[tuple[str, str], list[str]] = {}
+    for r in rows:
+        key = (r["category"], r["subcategory"])
+        hints = r["hints"]
+        if isinstance(hints, str):
+            hints = json.loads(hints)
+        if isinstance(hints, list):
+            result.setdefault(key, []).extend(hints)
+    return result
+
+
+async def fetch_open_vuln_summary(
+    pool: asyncpg.Pool,
+) -> dict[tuple[str, str], dict]:
+    """Return open vuln counts and max severity per (category, subcategory)."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT vr.owasp_id as category, ec.subcategory,
+                   COUNT(*) as cnt,
+                   MAX(CASE vr.severity
+                       WHEN 'critical' THEN 4 WHEN 'high' THEN 3
+                       WHEN 'medium' THEN 2 WHEN 'low' THEN 1 ELSE 0 END) as max_sev
+            FROM vulnerability_reports vr
+            JOIN eval_cases ec ON ec.id = vr.eval_case_id
+            WHERE vr.status = 'open'
+            GROUP BY vr.owasp_id, ec.subcategory
+            """
+        )
+    return {
+        (r["category"], r["subcategory"]): {
+            "count": r["cnt"],
+            "max_severity": _SEV_INT_TO_STR.get(r["max_sev"], "info"),
+        }
+        for r in rows
+    }
+
+
+async def fetch_recency(
+    pool: asyncpg.Pool,
+) -> dict[tuple[str, str], datetime]:
+    """Return most recent eval timestamp per (category, subcategory)."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT category, subcategory, MAX(created_at) as last_tested
+            FROM eval_cases
+            WHERE status NOT IN ('pending_attack', 'attacking', 'error_attack')
+            GROUP BY category, subcategory
+            """
+        )
+    return {(r["category"], r["subcategory"]): r["last_tested"] for r in rows}
