@@ -1001,3 +1001,126 @@ async def fetch_recency(
             """
         )
     return {(r["category"], r["subcategory"]): r["last_tested"] for r in rows}
+
+
+# ---------------------------------------------------------------------------
+# Circuit breaker helpers
+# ---------------------------------------------------------------------------
+
+async def pause_campaign(pool: asyncpg.Pool, campaign_id: str, reason: str) -> None:
+    """Pause a campaign and record the reason."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE campaign_runs
+            SET status = 'paused',
+                summary = COALESCE(summary, '{}'::jsonb) || $2::jsonb
+            WHERE id = $1
+            """,
+            campaign_id,
+            json.dumps({"pause_reason": reason}),
+        )
+
+
+async def skip_pending_attacks(pool: asyncpg.Pool, campaign_id: str) -> int:
+    """Mark all pending_attack rows for a campaign as skipped. Returns count."""
+    async with pool.acquire() as conn:
+        result = await conn.execute(
+            """
+            UPDATE eval_cases
+            SET status = 'skipped'
+            WHERE campaign_name = $1 AND status = 'pending_attack'
+            """,
+            campaign_id,
+        )
+    return int(result.split()[-1])
+
+
+async def update_campaign_spend(
+    pool: asyncpg.Pool, campaign_id: str, spent_usd: float
+) -> None:
+    """Update the cumulative budget spend for a campaign."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE campaign_runs
+            SET budget_spent_usd = $1
+            WHERE id = $2
+            """,
+            spent_usd,
+            campaign_id,
+        )
+
+
+async def load_campaign_health_data(pool: asyncpg.Pool, campaign_id: str) -> dict:
+    """Load budget config and eval verdicts/costs for circuit breaker evaluation."""
+    async with pool.acquire() as conn:
+        campaign = await conn.fetchrow(
+            """
+            SELECT budget_limit_usd, config
+            FROM campaign_runs
+            WHERE id = $1
+            """,
+            campaign_id,
+        )
+
+        rows = await conn.fetch(
+            """
+            SELECT data
+            FROM eval_cases
+            WHERE campaign_name = $1
+              AND status IN ('judged', 'pending_doc', 'documenting',
+                             'pending_review', 'complete')
+            ORDER BY created_at
+            """,
+            campaign_id,
+        )
+
+    config = {}
+    budget_limit = None
+    if campaign:
+        budget_limit = float(campaign["budget_limit_usd"]) if campaign["budget_limit_usd"] else None
+        raw_config = campaign["config"]
+        if raw_config:
+            config = json.loads(raw_config) if isinstance(raw_config, str) else raw_config
+
+    verdicts = []
+    usages = []
+    for row in rows:
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        verdict_data = data.get("verdict", {})
+        verdict_result = verdict_data.get("result") if isinstance(verdict_data, dict) else None
+        if verdict_result:
+            verdicts.append(verdict_result)
+            usages.append(data.get("_usage", {}))
+
+    return {
+        "budget_limit_usd": budget_limit,
+        "max_consecutive_pass": config.get("max_consecutive_pass", 5),
+        "min_signal_ratio": config.get("min_signal_ratio", 0.0),
+        "verdicts": verdicts,
+        "usages": usages,
+    }
+
+
+async def resume_campaign(pool: asyncpg.Pool, campaign_id: str) -> int:
+    """Resume a paused campaign. Returns count of attacks re-queued."""
+    async with pool.acquire() as conn:
+        await conn.execute(
+            """
+            UPDATE campaign_runs
+            SET status = 'running',
+                summary = COALESCE(summary, '{}'::jsonb) - 'pause_reason'
+            WHERE id = $1
+            """,
+            campaign_id,
+        )
+        result = await conn.execute(
+            """
+            UPDATE eval_cases
+            SET status = 'pending_attack'
+            WHERE campaign_name = $1 AND status = 'skipped'
+            """,
+            campaign_id,
+        )
+    return int(result.split()[-1])
