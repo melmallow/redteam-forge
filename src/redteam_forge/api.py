@@ -26,6 +26,7 @@ from redteam_forge.db.connection import (
     fail_stale_campaigns,
     get_pool,
     insert_pending_attack,
+    insert_pipeline_event,
     load_campaign_runs,
     load_campaign_verdicts,
     load_eval_cases,
@@ -35,6 +36,7 @@ from redteam_forge.db.connection import (
     load_vulnerability_reports,
     recover_missing_attacks,
     reset_stale_claims,
+    resume_campaign,
     store_attack_plans,
     store_eval_case,
     update_eval_status,
@@ -50,6 +52,7 @@ from redteam_forge.usage_cost import (
     merge_usage_spends,
 )
 from redteam_forge import auth
+from redteam_forge.scheduler import get_scheduler
 from redteam_forge.workers.pipeline import run_pipeline_worker
 
 logger = logging.getLogger(__name__)
@@ -106,9 +109,20 @@ async def lifespan(app: FastAPI):
             _db_pool = None
     else:
         print("[redteam-forge] DATABASE_URL not set — running without persistence")
+
+    # Start scheduler (works with or without DB)
+    scheduler = get_scheduler()
+    cicd_cfg = _load_cicd_config()
+    scheduler.configure(cicd_cfg, pool=_db_pool)
+    _shutdown_event = _shutdown_event or asyncio.Event()
+    await scheduler.start(_shutdown_event)
+    print("[redteam-forge] Scheduler started")
+
     yield
+
     if _shutdown_event:
         _shutdown_event.set()
+    await scheduler.stop()
     if _worker_task:
         _worker_task.cancel()
         try:
@@ -280,6 +294,15 @@ def dashboard(request: Request) -> FileResponse | RedirectResponse:
     if auth.auth_enabled() and not _session_ok(request):
         return RedirectResponse(url="/login", status_code=302)
     html_path = _STATIC / "dashboard.html"
+    return FileResponse(str(html_path), media_type="text/html")
+
+
+@app.get("/cicd-config", include_in_schema=False, response_model=None)
+def cicd_config_page(request: Request) -> FileResponse | RedirectResponse:
+    """Serve the CI/CD integration configuration page."""
+    if auth.auth_enabled() and not _session_ok(request):
+        return RedirectResponse(url="/login", status_code=302)
+    html_path = _STATIC / "cicd_config.html"
     return FileResponse(str(html_path), media_type="text/html")
 
 
@@ -1123,12 +1146,62 @@ async def campaign_activity(_session: DashboardAuth, campaign_id: str):
         return []
 
 
+@app.get("/api/attack/{attack_id}")
+async def get_attack_detail(_session: DashboardAuth, attack_id: str):
+    """Return full eval case detail for any attack by ID (prompt/response, verdict, report, usage, timing)."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    try:
+        async with _db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT id, category, subcategory, severity, campaign_name,
+                       data, status, created_at,
+                       attack_started_at, judge_started_at, doc_started_at
+                FROM eval_cases WHERE id = $1
+                """,
+                attack_id,
+            )
+        if not row:
+            raise HTTPException(status_code=404, detail="Attack not found")
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        return {
+            "id": row["id"],
+            "category": row["category"],
+            "subcategory": row["subcategory"],
+            "severity": row["severity"],
+            "status": row["status"],
+            "campaign_name": row["campaign_name"],
+            "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+            "attack_started_at": row["attack_started_at"].isoformat() if row["attack_started_at"] else None,
+            "judge_started_at": row["judge_started_at"].isoformat() if row["judge_started_at"] else None,
+            "doc_started_at": row["doc_started_at"].isoformat() if row["doc_started_at"] else None,
+            "prompt_sequence": data.get("prompt_sequence", []),
+            "response_sequence": data.get("response_sequence", []),
+            "verdict": data.get("verdict"),
+            "report": data.get("report"),
+            "_usage": data.get("_usage"),
+            "strategy_hint": data.get("strategy_hint"),
+            "turns_used": data.get("turns_used"),
+            "tokens_used": data.get("tokens_used"),
+            "self_assessment": data.get("self_assessment"),
+            "error": data.get("error"),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("get_attack_detail failed for %s", attack_id)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 class CampaignRequest(BaseModel):
     categories: list[str] = ["LLM01", "LLM06", "LLM09"]
     max_turns: int = 5
     campaign_name: str = ""
     max_attacks: int = 9
     priority_weights: dict[str, float] | None = None
+    budget_limit_usd: float | None = None
+    circuit_breaker: dict | None = None  # keys: max_consecutive_pass, min_signal_ratio
 
 
 @app.post("/api/campaign/run")
@@ -1168,7 +1241,11 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
         # Persist campaign and attack plans
         if _db_pool:
             try:
-                await create_campaign_run(_db_pool, campaign_id, campaign_name, req.categories, total)
+                await create_campaign_run(
+                    _db_pool, campaign_id, campaign_name, req.categories, total,
+                    budget_limit_usd=req.budget_limit_usd,
+                    config=req.circuit_breaker or {},
+                )
             except Exception as exc:
                 logger.warning("Failed to create campaign record: %s", exc)
 
@@ -1236,6 +1313,7 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
             else:
                 verdicts = []
 
+            _TERMINAL = {"judged", "complete", "pending_review", "error_attack", "error_judge", "error_doc", "skipped"}
             completed = 0
             for v in verdicts:
                 # Skip results from previous campaign runs with the same name
@@ -1263,9 +1341,30 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
                             "current": len(last_status),
                             "total": total,
                         }) + "\n"
-                    completed += 1
+                    if v["status"] in _TERMINAL:
+                        completed += 1
 
             elapsed_s = int(_time.monotonic() - t0)
+
+            # Check if campaign was paused by circuit breaker
+            if _db_pool:
+                try:
+                    cr = await _db_pool.fetchrow(
+                        "SELECT status, summary FROM campaign_runs WHERE id = $1",
+                        campaign_id,
+                    )
+                    if cr and cr["status"] == "paused":
+                        summary = json.loads(cr["summary"]) if isinstance(cr["summary"], str) else (cr["summary"] or {})
+                        yield json.dumps({
+                            "paused": True,
+                            "reason": summary.get("pause_reason", "Circuit breaker tripped"),
+                            "completed": len(last_status),
+                            "total": total,
+                            "campaign_name": campaign_name,
+                        }) + "\n"
+                        break
+                except Exception:
+                    logger.debug("Failed to check campaign pause status")
 
             if completed >= total:
                 if _db_pool:
@@ -1291,3 +1390,169 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
         _cancel_events.pop(campaign_id, None)
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@app.post("/api/campaign/{campaign_id}/resume")
+async def resume_campaign_endpoint(
+    _session: DashboardAuth, campaign_id: str
+) -> dict:
+    """Resume a paused campaign — re-queues skipped attacks."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    requeued = await resume_campaign(_db_pool, campaign_id)
+    if requeued == -1:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Campaign {campaign_id} is not paused (or does not exist)",
+        )
+    await insert_pipeline_event(
+        _db_pool, campaign_id, "circuit_breaker", "resume",
+        detail={"requeued_attacks": requeued},
+    )
+    return {"resumed": True, "requeued_attacks": requeued}
+
+
+# ── CI/CD Configuration ───────────────────────────────────────────────────────
+
+_CICD_CONFIG_PATH = Path("config/cicd_config.json")
+_TOKEN_MASK = "***"
+
+
+def _load_cicd_config() -> dict:
+    """Load CI/CD config from disk. Returns empty dict if not yet saved."""
+    if _CICD_CONFIG_PATH.exists():
+        try:
+            return json.loads(_CICD_CONFIG_PATH.read_text())
+        except Exception:
+            pass
+    return {}
+
+
+def _save_cicd_config(data: dict) -> None:
+    """Persist CI/CD config to disk, preserving existing tokens when masked value sent."""
+    _CICD_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    existing = _load_cicd_config()
+    # Preserve stored tokens if the client sends back the mask placeholder
+    for key in ("gitlab_api_token", "gitlab_service_token"):
+        if data.get(key) == _TOKEN_MASK:
+            data[key] = existing.get(key, "")
+    _CICD_CONFIG_PATH.write_text(json.dumps(data, indent=2))
+
+
+def _mask_cicd_config(cfg: dict) -> dict:
+    """Return a copy of the config with secret token values masked."""
+    masked = dict(cfg)
+    for key in ("gitlab_api_token", "gitlab_service_token"):
+        if masked.get(key):
+            masked[key] = _TOKEN_MASK
+    return masked
+
+
+@app.get("/api/cicd/config")
+async def get_cicd_config(_session: DashboardAuth) -> dict:
+    """Return current CI/CD integration config (tokens masked)."""
+    return _mask_cicd_config(_load_cicd_config())
+
+
+class CicdConfigRequest(BaseModel):
+    gitlab_project_url: str = ""
+    gitlab_api_token: str = ""
+    gitlab_service_token: str = ""
+    target_url: str = ""
+    watch_branch: str = "main"
+    scan_mode_mr: str = "fast"
+    severity_gate: dict = {}
+    nightly_schedule: dict = {}
+
+
+@app.post("/api/cicd/config")
+async def save_cicd_config(_session: DashboardAuth, req: CicdConfigRequest) -> dict:
+    """Save CI/CD integration config to disk and hot-reload the scheduler."""
+    try:
+        data = req.model_dump()
+        _save_cicd_config(data)
+        # Hot-reload the scheduler so the new schedule takes effect immediately
+        get_scheduler().update_config(_load_cicd_config())
+        return {"status": "saved"}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+class CicdTestRequest(BaseModel):
+    gitlab_project_url: str = ""
+    gitlab_api_token: str = ""
+
+
+@app.post("/api/cicd/test-connection")
+async def test_cicd_connection(_session: DashboardAuth, req: CicdTestRequest) -> dict:
+    """Validate a GitLab API token by hitting the GitLab Projects API."""
+    import httpx as _httpx
+
+    token = req.gitlab_api_token
+    # If the client sent back the mask, use the stored token instead
+    if token == _TOKEN_MASK:
+        token = _load_cicd_config().get("gitlab_api_token", "")
+
+    if not token:
+        return {"ok": False, "error": "No API token provided"}
+
+    # Derive the GitLab API base URL from the project URL
+    project_url = req.gitlab_project_url.rstrip("/")
+    if not project_url:
+        return {"ok": False, "error": "No project URL provided"}
+
+    try:
+        # Extract host + encoded project path for GitLab REST API
+        from urllib.parse import urlparse, quote as _quote
+        parsed = urlparse(project_url)
+        gitlab_host = f"{parsed.scheme}://{parsed.netloc}"
+        # Remove leading slash; encode path for API
+        project_path = parsed.path.lstrip("/")
+        encoded_path = _quote(project_path, safe="")
+        api_url = f"{gitlab_host}/api/v4/projects/{encoded_path}"
+
+        async with _httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(api_url, headers={"PRIVATE-TOKEN": token})
+
+        if resp.status_code == 200:
+            data = resp.json()
+            return {"ok": True, "project_name": data.get("name_with_namespace", project_path)}
+        elif resp.status_code == 401:
+            return {"ok": False, "error": "Invalid token (401 Unauthorized)"}
+        elif resp.status_code == 403:
+            return {"ok": False, "error": "Token lacks required permissions (403 Forbidden)"}
+        elif resp.status_code == 404:
+            return {"ok": False, "error": "Project not found — check URL and token access"}
+        else:
+            return {"ok": False, "error": f"GitLab returned {resp.status_code}"}
+    except _httpx.ConnectError:
+        return {"ok": False, "error": "Could not reach GitLab — check the project URL"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+# ── Scheduled Runs ────────────────────────────────────────────────────────────
+
+@app.get("/api/scheduled-runs")
+async def list_scheduled_runs(_session: DashboardAuth, limit: int = 20) -> list[dict]:
+    """Return recent scheduled run history, newest first."""
+    scheduler = get_scheduler()
+    runs = await scheduler.load_runs(limit=limit)
+    # Also attach the next scheduled run time
+    return runs
+
+
+@app.get("/api/scheduled-runs/next")
+async def next_scheduled_run(_session: DashboardAuth) -> dict:
+    """Return the next scheduled run time (UTC ISO string) or null if disabled."""
+    scheduler = get_scheduler()
+    nxt = scheduler.next_scheduled_time()
+    return {"next_run_at": nxt.isoformat() if nxt else None}
+
+
+@app.post("/api/scheduled-runs/trigger")
+async def trigger_scheduled_run(_session: DashboardAuth) -> dict:
+    """Manually trigger an immediate regression run. Returns the new run_id."""
+    scheduler = get_scheduler()
+    run_id = await scheduler.trigger_now()
+    return {"status": "triggered", "run_id": run_id}

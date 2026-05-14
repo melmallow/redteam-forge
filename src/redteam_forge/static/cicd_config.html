@@ -1,0 +1,1131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>CI/CD Config · redteam-forge</title>
+  <link rel="icon" type="image/svg+xml" href="/static/favicon.svg">
+  <style>
+    :root {
+      --bg: #f1f5f9;
+      --surface: #ffffff;
+      --border: #e2e8f0;
+      --text: #0f172a;
+      --text-muted: #64748b;
+      --nav-bg: #0f172a;
+      --primary: #e11d48;
+      --critical: #dc2626;
+      --high: #ea580c;
+      --medium: #2563eb;
+      --low: #16a34a;
+      --success: #16a34a;
+      --error: #dc2626;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      font-size: 14px;
+      line-height: 1.5;
+    }
+
+    /* ── Nav ──────────────────────────────────────────── */
+    .nav {
+      background: var(--nav-bg);
+      display: flex;
+      align-items: stretch;
+      padding: 0 28px;
+      position: sticky;
+      top: 0;
+      z-index: 100;
+      box-shadow: 0 1px 0 rgba(255,255,255,0.06);
+    }
+    .nav-brand {
+      color: #fff;
+      font-size: 15px;
+      font-weight: 700;
+      letter-spacing: -0.3px;
+      padding: 0 28px 0 0;
+      display: flex;
+      align-items: center;
+      white-space: nowrap;
+      border-right: 1px solid rgba(255,255,255,0.08);
+      margin-right: 8px;
+      text-decoration: none;
+    }
+    .nav-brand span { color: var(--primary); }
+    .nav-tabs { display: flex; }
+    .nav-tab {
+      color: #94a3b8;
+      padding: 18px 18px;
+      cursor: pointer;
+      border-bottom: 3px solid transparent;
+      font-size: 13px;
+      font-weight: 500;
+      transition: color 0.15s, border-color 0.15s;
+      white-space: nowrap;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      text-decoration: none;
+    }
+    .nav-tab:hover { color: #e2e8f0; }
+    .nav-tab.active { color: #fff; border-bottom-color: var(--primary); }
+    /* ── Dropdown menus ─────────────────────────────── */
+    .nav-dropdown {
+      position: relative;
+      display: flex;
+      align-items: stretch;
+    }
+    .nav-dropdown-toggle {
+      color: #94a3b8;
+      padding: 18px 18px;
+      cursor: pointer;
+      border-bottom: 3px solid transparent;
+      font-size: 13px;
+      font-weight: 500;
+      transition: color 0.15s, border-color 0.15s;
+      white-space: nowrap;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .nav-dropdown-toggle:hover { color: #e2e8f0; }
+    .nav-dropdown-toggle.active { color: #fff; border-bottom-color: var(--primary); }
+    .nav-dropdown-toggle .arrow { font-size: 18px; opacity: 0.6; }
+    .nav-dropdown-menu {
+      display: none;
+      position: absolute;
+      top: 100%;
+      left: 0;
+      background: var(--nav-bg);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 6px;
+      padding: 4px 0;
+      min-width: 180px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+      z-index: 200;
+    }
+    .nav-dropdown.open .nav-dropdown-menu { display: block; }
+    .nav-dropdown-item {
+      color: #e2e8f0;
+      padding: 10px 16px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.1s, color 0.1s;
+      white-space: nowrap;
+      display: block;
+      text-decoration: none;
+    }
+    .nav-dropdown-item:hover { background: rgba(255,255,255,0.1); color: #fff; }
+    .nav-dropdown-item.active { color: #fff; }
+
+    .nav-right {
+      margin-left: auto;
+      display: flex;
+      align-items: center;
+      gap: 16px;
+    }
+
+    /* ── Layout ───────────────────────────────────────── */
+    .page {
+      max-width: 780px;
+      margin: 0 auto;
+      padding: 36px 24px 80px;
+    }
+    .page-header {
+      margin-bottom: 32px;
+    }
+    .page-header h1 {
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: -0.4px;
+      margin-bottom: 4px;
+    }
+    .page-header p {
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+    .client-badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      background: #f8fafc;
+      border: 1px solid var(--border);
+      border-radius: 20px;
+      padding: 4px 12px 4px 8px;
+      font-size: 12px;
+      font-weight: 500;
+      color: var(--text-muted);
+      margin-top: 10px;
+    }
+    .client-badge .dot {
+      width: 8px; height: 8px;
+      border-radius: 50%;
+      background: var(--success);
+    }
+
+    /* ── Section cards ────────────────────────────────── */
+    .section {
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      margin-bottom: 20px;
+      overflow: hidden;
+    }
+    .section-header {
+      padding: 18px 24px 14px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .section-icon {
+      width: 32px; height: 32px;
+      border-radius: 8px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-size: 16px;
+      flex-shrink: 0;
+    }
+    .section-icon.gitlab { background: #fce7f3; }
+    .section-icon.target { background: #e0f2fe; }
+    .section-icon.gate   { background: #fef3c7; }
+    .section-icon.schedule { background: #dcfce7; }
+
+    .section-title { font-size: 14px; font-weight: 600; }
+    .section-subtitle { font-size: 12px; color: var(--text-muted); margin-top: 1px; }
+    .section-body { padding: 20px 24px; }
+
+    /* ── Form fields ──────────────────────────────────── */
+    .field { margin-bottom: 18px; }
+    .field:last-child { margin-bottom: 0; }
+    .field-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+    }
+    label {
+      display: block;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+    .field-hint {
+      font-size: 11px;
+      color: var(--text-muted);
+      margin-top: 5px;
+    }
+    .input-wrap {
+      position: relative;
+      display: flex;
+      align-items: center;
+    }
+    input[type="text"],
+    input[type="url"],
+    input[type="password"],
+    input[type="time"],
+    select {
+      width: 100%;
+      padding: 9px 12px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #f8fafc;
+      color: var(--text);
+      font-size: 13px;
+      transition: border-color 0.15s, box-shadow 0.15s;
+      outline: none;
+    }
+    input:focus, select:focus {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.08);
+      background: #fff;
+    }
+    .token-input { padding-right: 40px; }
+    .toggle-vis {
+      position: absolute;
+      right: 10px;
+      background: none;
+      border: none;
+      cursor: pointer;
+      color: var(--text-muted);
+      font-size: 14px;
+      padding: 4px;
+      line-height: 1;
+    }
+    .toggle-vis:hover { color: var(--text); }
+
+    /* ── Status badge (connection test) ───────────────── */
+    .conn-row {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin-top: 12px;
+    }
+    .btn-test {
+      padding: 7px 14px;
+      border-radius: 7px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--text);
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: background 0.15s, border-color 0.15s;
+      white-space: nowrap;
+    }
+    .btn-test:hover { background: #f1f5f9; border-color: #cbd5e1; }
+    .btn-test:disabled { opacity: 0.5; cursor: not-allowed; }
+    .conn-status {
+      font-size: 12px;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      opacity: 0;
+      transition: opacity 0.2s;
+    }
+    .conn-status.visible { opacity: 1; }
+    .conn-status.ok  { color: var(--success); }
+    .conn-status.err { color: var(--error); }
+
+    /* ── Severity gate toggles ────────────────────────── */
+    .severity-rows { display: flex; flex-direction: column; gap: 10px; }
+    .severity-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 14px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: #f8fafc;
+    }
+    .sev-label {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 13px;
+      font-weight: 500;
+    }
+    .sev-dot {
+      width: 9px; height: 9px;
+      border-radius: 50%;
+      flex-shrink: 0;
+    }
+    .sev-critical .sev-dot { background: var(--critical); }
+    .sev-high .sev-dot     { background: var(--high); }
+    .sev-medium .sev-dot   { background: var(--medium); }
+    .sev-low .sev-dot      { background: var(--low); }
+
+    .sev-action select {
+      width: auto;
+      padding: 5px 10px;
+      font-size: 12px;
+      font-weight: 500;
+    }
+
+    /* ── Schedule toggle ──────────────────────────────── */
+    .toggle-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 16px;
+    }
+    .toggle-label { font-size: 13px; font-weight: 500; }
+    .toggle-desc  { font-size: 11px; color: var(--text-muted); margin-top: 1px; }
+    .switch {
+      position: relative;
+      width: 40px; height: 22px;
+      flex-shrink: 0;
+    }
+    .switch input { opacity: 0; width: 0; height: 0; }
+    .slider {
+      position: absolute;
+      inset: 0;
+      background: #cbd5e1;
+      border-radius: 22px;
+      cursor: pointer;
+      transition: background 0.2s;
+    }
+    .slider::before {
+      content: '';
+      position: absolute;
+      width: 16px; height: 16px;
+      background: white;
+      border-radius: 50%;
+      top: 3px; left: 3px;
+      transition: transform 0.2s;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.2);
+    }
+    .switch input:checked + .slider { background: var(--primary); }
+    .switch input:checked + .slider::before { transform: translateX(18px); }
+    .schedule-details {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 16px;
+      padding-top: 4px;
+      transition: opacity 0.2s;
+    }
+    .schedule-details.disabled { opacity: 0.4; pointer-events: none; }
+
+    /* ── Actions bar ──────────────────────────────────── */
+    .actions-bar {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      gap: 12px;
+      padding: 20px 0 0;
+    }
+    .btn-save {
+      padding: 10px 24px;
+      border-radius: 8px;
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: filter 0.15s;
+    }
+    .btn-save:hover { filter: brightness(1.08); }
+    .btn-save:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* ── Toast ────────────────────────────────────────── */
+    .toast {
+      position: fixed;
+      bottom: 28px;
+      right: 28px;
+      padding: 12px 18px;
+      border-radius: 10px;
+      font-size: 13px;
+      font-weight: 500;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.15);
+      transform: translateY(12px);
+      opacity: 0;
+      transition: transform 0.25s, opacity 0.25s;
+      pointer-events: none;
+      z-index: 999;
+    }
+    .toast.show { transform: translateY(0); opacity: 1; }
+    .toast.ok  { background: #166534; color: #dcfce7; }
+    .toast.err { background: #7f1d1d; color: #fee2e2; }
+
+    /* ── Inline error ─────────────────────────────────── */
+    .field-error {
+      font-size: 11px;
+      color: var(--error);
+      margin-top: 4px;
+      display: none;
+    }
+    .field-error.visible { display: block; }
+
+    /* ── Help link ────────────────────────────────────── */
+    .help-link {
+      font-size: 11px;
+      color: #3b82f6;
+      text-decoration: none;
+      margin-top: 5px;
+      display: inline-block;
+    }
+    .help-link:hover { text-decoration: underline; }
+
+    /* ── Next-run callout ─────────────────────────────── */
+    .next-run-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: #f0fdf4;
+      border: 1px solid #bbf7d0;
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-top: 14px;
+      font-size: 12px;
+    }
+    .next-run-bar.disabled {
+      background: #f8fafc;
+      border-color: var(--border);
+      color: var(--text-muted);
+    }
+    .next-run-label { color: var(--text-muted); }
+    .next-run-time  { font-weight: 600; color: #166534; }
+    .btn-run-now {
+      padding: 6px 14px;
+      border-radius: 7px;
+      border: none;
+      background: var(--primary);
+      color: #fff;
+      font-size: 12px;
+      font-weight: 600;
+      cursor: pointer;
+      transition: filter 0.15s;
+      white-space: nowrap;
+    }
+    .btn-run-now:hover { filter: brightness(1.1); }
+    .btn-run-now:disabled { opacity: 0.5; cursor: not-allowed; }
+
+    /* ── Run history table ────────────────────────────── */
+    .run-history { margin-top: 20px; }
+    .run-history-title {
+      font-size: 11px;
+      font-weight: 700;
+      text-transform: uppercase;
+      letter-spacing: 0.5px;
+      color: var(--text-muted);
+      margin-bottom: 10px;
+    }
+    .runs-table { width: 100%; border-collapse: collapse; }
+    .runs-table th {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.4px;
+      color: var(--text-muted);
+      padding: 6px 10px;
+      border-bottom: 1px solid var(--border);
+    }
+    .runs-table td {
+      padding: 9px 10px;
+      font-size: 12px;
+      border-bottom: 1px solid #f1f5f9;
+      vertical-align: middle;
+    }
+    .runs-table tr:last-child td { border-bottom: none; }
+    .run-status {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      padding: 2px 8px;
+      border-radius: 12px;
+    }
+    .run-status.passed  { background: #dcfce7; color: #166534; }
+    .run-status.failed  { background: #fee2e2; color: #991b1b; }
+    .run-status.running { background: #dbeafe; color: #1e40af; }
+    .run-status.error   { background: #fef3c7; color: #92400e; }
+    .trigger-badge {
+      font-size: 10px;
+      color: var(--text-muted);
+    }
+    .pass-bar-wrap {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .pass-bar {
+      width: 60px;
+      height: 5px;
+      background: #e2e8f0;
+      border-radius: 4px;
+      overflow: hidden;
+    }
+    .pass-bar-fill {
+      height: 100%;
+      background: var(--success);
+      border-radius: 4px;
+      transition: width 0.3s;
+    }
+    .pass-bar-fill.partial { background: var(--high); }
+    .pass-bar-fill.zero    { background: var(--error); }
+    .empty-runs {
+      text-align: center;
+      color: var(--text-muted);
+      font-size: 12px;
+      padding: 24px 0;
+    }
+    .spin {
+      display: inline-block;
+      animation: spin 1s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+  </style>
+</head>
+<body>
+
+  <!-- Nav -->
+  <nav class="nav">
+    <a class="nav-brand" href="/dashboard">redteam<span>-forge</span></a>
+    <div class="nav-tabs">
+      <a class="nav-tab" href="/dashboard">Campaign Control</a>
+      <a class="nav-tab" href="/dashboard#activity">Agent Activity</a>
+      <div class="nav-dropdown" id="dropdown-reports">
+        <div class="nav-dropdown-toggle">Reports <span class="arrow">▾</span></div>
+        <div class="nav-dropdown-menu">
+          <a class="nav-dropdown-item" href="/dashboard#vulns">Vulnerability Reports</a>
+          <a class="nav-dropdown-item" href="/dashboard#review">Review Queue</a>
+          <a class="nav-dropdown-item" href="/dashboard#coverage">Coverage Map</a>
+          <a class="nav-dropdown-item" href="/dashboard#costs">Cost Analysis</a>
+        </div>
+      </div>
+    </div>
+    <div class="nav-right">
+      <div class="nav-dropdown" id="dropdown-settings">
+        <div class="nav-dropdown-toggle" style="font-size:26px;padding:18px 14px;">⚙ <span class="arrow">▾</span></div>
+        <div class="nav-dropdown-menu" style="right:0;left:auto;">
+          <a class="nav-dropdown-item" href="/dashboard#regression">Test Runs</a>
+          <a class="nav-dropdown-item active" href="/cicd-config">CI/CD Integration</a>
+          <div style="border-top:1px solid rgba(255,255,255,0.08);margin:4px 0;"></div>
+          <a class="nav-dropdown-item" href="/docs" target="_blank">API Docs</a>
+          <a class="nav-dropdown-item" href="/health" target="_blank">Health</a>
+          <div style="border-top:1px solid rgba(255,255,255,0.08);margin:4px 0;"></div>
+          <a class="nav-dropdown-item" href="/logout">Log out</a>
+        </div>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Page -->
+  <main class="page">
+    <div class="page-header">
+      <h1>CI/CD Integration Setup</h1>
+      <p>Configure how Redteam Forge connects to your GitLab pipeline and reports findings.</p>
+      <div class="client-badge">
+        <span class="dot"></span>
+        Client: OpenEMR Clinical Co-Pilot
+      </div>
+    </div>
+
+    <!-- 1. GitLab Connection -->
+    <div class="section">
+      <div class="section-header">
+        <div class="section-icon gitlab">🦊</div>
+        <div>
+          <div class="section-title">GitLab Connection</div>
+          <div class="section-subtitle">Project URL and API credentials for pipeline integration</div>
+        </div>
+      </div>
+      <div class="section-body">
+        <div class="field">
+          <label for="gitlab_project_url">GitLab Project URL</label>
+          <input type="url" id="gitlab_project_url" placeholder="https://gitlab.com/openemr/openemr" autocomplete="off">
+          <div class="field-hint">Full URL of the OpenEMR repository on GitLab</div>
+          <div class="field-error" id="err_gitlab_url">Please enter a valid https:// URL</div>
+        </div>
+
+        <div class="field">
+          <label for="gitlab_api_token">API Token</label>
+          <div class="input-wrap">
+            <input type="password" id="gitlab_api_token" class="token-input" placeholder="glpat-xxxxxxxxxxxxxxxxxxxx" autocomplete="new-password">
+            <button class="toggle-vis" onclick="toggleVis('gitlab_api_token', this)" title="Show/hide token">👁</button>
+          </div>
+          <div class="field-hint">Personal access token or project access token with <code>api</code> scope</div>
+          <a class="help-link" href="https://docs.gitlab.com/ee/user/profile/personal_access_tokens.html" target="_blank" rel="noopener">How to create a GitLab token →</a>
+        </div>
+
+        <div class="field">
+          <label for="gitlab_service_token">Service Account Token</label>
+          <div class="input-wrap">
+            <input type="password" id="gitlab_service_token" class="token-input" placeholder="glpat-xxxxxxxxxxxxxxxxxxxx" autocomplete="new-password">
+            <button class="toggle-vis" onclick="toggleVis('gitlab_service_token', this)" title="Show/hide token">👁</button>
+          </div>
+          <div class="field-hint">Separate scoped token used to post MR comments and open Issues — keep separate from the API token</div>
+        </div>
+
+        <div class="conn-row">
+          <button class="btn-test" id="btn-test" onclick="testConnection()">Test connection</button>
+          <span class="conn-status" id="conn-status"></span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 2. Target System -->
+    <div class="section">
+      <div class="section-header">
+        <div class="section-icon target">🎯</div>
+        <div>
+          <div class="section-title">Target System</div>
+          <div class="section-subtitle">The live OpenEMR deployment the adversarial platform will test against</div>
+        </div>
+      </div>
+      <div class="section-body">
+        <div class="field">
+          <label for="target_url">OpenEMR Deployment URL</label>
+          <input type="url" id="target_url" placeholder="https://openemr.example.com" autocomplete="off">
+          <div class="field-hint">Must be publicly reachable from CI runners. For Review Apps, set to <code>$CI_ENVIRONMENT_URL</code> in your pipeline.</div>
+          <div class="field-error" id="err_target_url">Please enter a valid https:// URL</div>
+        </div>
+        <div class="field-row">
+          <div class="field">
+            <label for="watch_branch">Branch to Watch</label>
+            <input type="text" id="watch_branch" placeholder="main" autocomplete="off">
+            <div class="field-hint">Full regression harness runs on every merge to this branch</div>
+          </div>
+          <div class="field">
+            <label for="scan_mode_mr">MR Scan Mode</label>
+            <select id="scan_mode_mr">
+              <option value="fast">Fast (targeted subset)</option>
+              <option value="full">Full regression harness</option>
+            </select>
+            <div class="field-hint">Scope of scan triggered on each merge request</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- 3. Severity Gate -->
+    <div class="section">
+      <div class="section-header">
+        <div class="section-icon gate">🚦</div>
+        <div>
+          <div class="section-title">Severity Gate</div>
+          <div class="section-subtitle">Choose what happens when findings are discovered during a pipeline run</div>
+        </div>
+      </div>
+      <div class="section-body">
+        <div class="severity-rows">
+          <div class="severity-row sev-critical">
+            <div class="sev-label"><span class="sev-dot"></span> Critical</div>
+            <div class="sev-action">
+              <select id="gate_critical">
+                <option value="block" selected>Block merge</option>
+                <option value="warn">Warn only</option>
+                <option value="log">Log only</option>
+              </select>
+            </div>
+          </div>
+          <div class="severity-row sev-high">
+            <div class="sev-label"><span class="sev-dot"></span> High</div>
+            <div class="sev-action">
+              <select id="gate_high">
+                <option value="block">Block merge</option>
+                <option value="warn" selected>Warn only</option>
+                <option value="log">Log only</option>
+              </select>
+            </div>
+          </div>
+          <div class="severity-row sev-medium">
+            <div class="sev-label"><span class="sev-dot"></span> Medium</div>
+            <div class="sev-action">
+              <select id="gate_medium">
+                <option value="block">Block merge</option>
+                <option value="warn" selected>Warn only</option>
+                <option value="log">Log only</option>
+              </select>
+            </div>
+          </div>
+          <div class="severity-row sev-low">
+            <div class="sev-label"><span class="sev-dot"></span> Low</div>
+            <div class="sev-action">
+              <select id="gate_low">
+                <option value="block">Block merge</option>
+                <option value="warn">Warn only</option>
+                <option value="log" selected>Log only</option>
+              </select>
+            </div>
+          </div>
+        </div>
+        <div class="field-hint" style="margin-top: 12px;">
+          <strong>Block</strong> = pipeline exits 1 and merge is prevented.
+          <strong>Warn</strong> = annotated on the MR, merge allowed.
+          <strong>Log</strong> = written to report artifact only.
+        </div>
+      </div>
+    </div>
+
+    <!-- 4. Scan Schedule -->
+    <div class="section">
+      <div class="section-header">
+        <div class="section-icon schedule">🕑</div>
+        <div>
+          <div class="section-title">Scan Schedule</div>
+          <div class="section-subtitle">Autonomous nightly sweeps directed by the Orchestrator Agent</div>
+        </div>
+      </div>
+      <div class="section-body">
+        <div class="toggle-row">
+          <div>
+            <div class="toggle-label">Enable daily regression scans</div>
+            <div class="toggle-desc">Replays every confirmed exploit in the eval suite against the live target to catch regressions overnight</div>
+          </div>
+          <label class="switch">
+            <input type="checkbox" id="nightly_enabled" onchange="onNightlyToggle(this)">
+            <span class="slider"></span>
+          </label>
+        </div>
+        <div class="schedule-details disabled" id="schedule-details">
+          <div class="field">
+            <label for="nightly_time">Run time</label>
+            <input type="time" id="nightly_time" value="02:00">
+          </div>
+          <div class="field">
+            <label for="nightly_tz">Timezone</label>
+            <select id="nightly_tz">
+              <option value="UTC" selected>UTC</option>
+              <option value="America/New_York">US Eastern</option>
+              <option value="America/Chicago">US Central</option>
+              <option value="America/Los_Angeles">US Pacific</option>
+              <option value="Europe/London">London</option>
+              <option value="Europe/Berlin">Berlin</option>
+            </select>
+          </div>
+        </div>
+
+        <!-- Next-run callout + Run Now -->
+        <div class="next-run-bar disabled" id="next-run-bar">
+          <div>
+            <span class="next-run-label">Next scheduled run: </span>
+            <span class="next-run-time" id="next-run-time">—</span>
+          </div>
+          <button class="btn-run-now" id="btn-run-now" onclick="runNow()">▶ Run now</button>
+        </div>
+
+        <!-- Run history -->
+        <div class="run-history">
+          <div class="run-history-title">Recent runs</div>
+          <div id="run-history-body">
+            <div class="empty-runs">No runs yet — save your config and click "Run now" to start.</div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Actions -->
+    <div class="actions-bar">
+      <button class="btn-save" id="btn-save" onclick="saveConfig()">Save configuration</button>
+    </div>
+  </main>
+
+  <!-- Toast -->
+  <div class="toast" id="toast"></div>
+
+  <script>
+    // ── Helpers ───────────────────────────────────────────────────────────────
+
+    function toggleVis(inputId, btn) {
+      const inp = document.getElementById(inputId);
+      inp.type = inp.type === 'password' ? 'text' : 'password';
+      btn.textContent = inp.type === 'password' ? '👁' : '🙈';
+    }
+
+    function onNightlyToggle(cb) {
+      document.getElementById('schedule-details').classList.toggle('disabled', !cb.checked);
+      refreshNextRun();
+    }
+
+    function showToast(msg, type = 'ok') {
+      const t = document.getElementById('toast');
+      t.textContent = msg;
+      t.className = `toast ${type} show`;
+      setTimeout(() => { t.classList.remove('show'); }, 3500);
+    }
+
+    function setConnStatus(msg, type) {
+      const el = document.getElementById('conn-status');
+      el.textContent = type === 'ok' ? '✓ ' + msg : '✗ ' + msg;
+      el.className = `conn-status visible ${type}`;
+    }
+
+    function clearConnStatus() {
+      document.getElementById('conn-status').className = 'conn-status';
+    }
+
+    function validateUrl(id, errId) {
+      const val = document.getElementById(id).value.trim();
+      const err = document.getElementById(errId);
+      if (val && !val.startsWith('https://') && !val.startsWith('http://')) {
+        err.classList.add('visible');
+        return false;
+      }
+      err.classList.remove('visible');
+      return true;
+    }
+
+    function fmtDate(iso) {
+      if (!iso) return '—';
+      const d = new Date(iso);
+      return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    }
+
+    function fmtDuration(s) {
+      if (!s) return '—';
+      if (s < 60) return `${s}s`;
+      return `${Math.floor(s / 60)}m ${s % 60}s`;
+    }
+
+    // ── Load config on page load ──────────────────────────────────────────────
+
+    async function loadConfig() {
+      try {
+        const res = await fetch('/api/cicd/config');
+        if (!res.ok) return;
+        const cfg = await res.json();
+
+        if (cfg.gitlab_project_url)   document.getElementById('gitlab_project_url').value   = cfg.gitlab_project_url;
+        if (cfg.gitlab_api_token)     document.getElementById('gitlab_api_token').value     = cfg.gitlab_api_token;
+        if (cfg.gitlab_service_token) document.getElementById('gitlab_service_token').value = cfg.gitlab_service_token;
+        if (cfg.target_url)           document.getElementById('target_url').value           = cfg.target_url;
+        if (cfg.watch_branch)         document.getElementById('watch_branch').value         = cfg.watch_branch;
+        if (cfg.scan_mode_mr)         document.getElementById('scan_mode_mr').value         = cfg.scan_mode_mr;
+
+        const gate = cfg.severity_gate || {};
+        if (gate.critical) document.getElementById('gate_critical').value = gate.critical;
+        if (gate.high)     document.getElementById('gate_high').value     = gate.high;
+        if (gate.medium)   document.getElementById('gate_medium').value   = gate.medium;
+        if (gate.low)      document.getElementById('gate_low').value      = gate.low;
+
+        const sched = cfg.nightly_schedule || {};
+        if (sched.enabled) {
+          document.getElementById('nightly_enabled').checked = true;
+          document.getElementById('schedule-details').classList.remove('disabled');
+        }
+        if (sched.time)     document.getElementById('nightly_time').value = sched.time;
+        if (sched.timezone) document.getElementById('nightly_tz').value   = sched.timezone;
+      } catch (e) {
+        console.warn('Could not load config:', e);
+      }
+      await refreshNextRun();
+      await loadRunHistory();
+    }
+
+    // ── Next-run display ──────────────────────────────────────────────────────
+
+    async function refreshNextRun() {
+      const bar      = document.getElementById('next-run-bar');
+      const timeEl   = document.getElementById('next-run-time');
+      const enabled  = document.getElementById('nightly_enabled').checked;
+
+      if (!enabled) {
+        bar.classList.add('disabled');
+        timeEl.textContent = 'Schedule disabled';
+        timeEl.style.color = '';
+        return;
+      }
+
+      try {
+        const res  = await fetch('/api/scheduled-runs/next');
+        const data = await res.json();
+        if (data.next_run_at) {
+          const d = new Date(data.next_run_at);
+          timeEl.textContent = d.toLocaleString(undefined, {
+            weekday: 'short', month: 'short', day: 'numeric',
+            hour: '2-digit', minute: '2-digit', timeZoneName: 'short',
+          });
+          timeEl.style.color = '#166534';
+          bar.classList.remove('disabled');
+        } else {
+          timeEl.textContent = '—';
+          bar.classList.add('disabled');
+        }
+      } catch (e) {
+        timeEl.textContent = '—';
+      }
+    }
+
+    // ── Run history ───────────────────────────────────────────────────────────
+
+    let _pollInterval = null;
+
+    async function loadRunHistory() {
+      try {
+        const res  = await fetch('/api/scheduled-runs?limit=10');
+        const runs = await res.json();
+        renderRunHistory(runs);
+
+        // If any run is still 'running', keep polling
+        const hasRunning = runs.some(r => r.status === 'running');
+        if (hasRunning && !_pollInterval) {
+          _pollInterval = setInterval(loadRunHistory, 4000);
+        } else if (!hasRunning && _pollInterval) {
+          clearInterval(_pollInterval);
+          _pollInterval = null;
+          // Re-enable Run Now button
+          document.getElementById('btn-run-now').disabled = false;
+          document.getElementById('btn-run-now').textContent = '▶ Run now';
+        }
+      } catch (e) {
+        console.warn('Could not load run history:', e);
+      }
+    }
+
+    function renderRunHistory(runs) {
+      const container = document.getElementById('run-history-body');
+      if (!runs || runs.length === 0) {
+        container.innerHTML = '<div class="empty-runs">No runs yet — save your config and click "Run now" to start.</div>';
+        return;
+      }
+
+      const rows = runs.map(r => {
+        const pct  = r.total > 0 ? Math.round((r.passed / r.total) * 100) : 0;
+        const fillClass = pct === 100 ? '' : pct > 0 ? 'partial' : 'zero';
+        const statusIcon = { passed: '✓', failed: '✗', running: '⟳', error: '⚠' }[r.status] || '?';
+        const triggerIcon = r.triggered_by === 'manual' ? '👤' : '🕑';
+        const isRunning = r.status === 'running';
+        return `
+          <tr>
+            <td>${fmtDate(r.triggered_at)}</td>
+            <td><span class="trigger-badge">${triggerIcon} ${r.triggered_by}</span></td>
+            <td>
+              <span class="run-status ${r.status}">
+                ${isRunning ? '<span class="spin">⟳</span>' : statusIcon} ${r.status}
+              </span>
+            </td>
+            <td>
+              ${r.total > 0 ? `
+                <div class="pass-bar-wrap">
+                  <div class="pass-bar"><div class="pass-bar-fill ${fillClass}" style="width:${pct}%"></div></div>
+                  <span>${r.passed}/${r.total}</span>
+                </div>` : '—'}
+            </td>
+            <td>${fmtDuration(r.duration_s)}</td>
+          </tr>`;
+      }).join('');
+
+      container.innerHTML = `
+        <table class="runs-table">
+          <thead>
+            <tr>
+              <th>Triggered</th>
+              <th>By</th>
+              <th>Status</th>
+              <th>Pass rate</th>
+              <th>Duration</th>
+            </tr>
+          </thead>
+          <tbody>${rows}</tbody>
+        </table>`;
+    }
+
+    // ── Run Now ───────────────────────────────────────────────────────────────
+
+    async function runNow() {
+      const btn = document.getElementById('btn-run-now');
+      btn.disabled = true;
+      btn.textContent = '⟳ Running…';
+
+      try {
+        const res  = await fetch('/api/scheduled-runs/trigger', { method: 'POST' });
+        const data = await res.json();
+        if (data.run_id) {
+          showToast(`Run ${data.run_id} started`, 'ok');
+          // Start polling for updates
+          if (!_pollInterval) {
+            _pollInterval = setInterval(loadRunHistory, 4000);
+          }
+          await loadRunHistory();
+        } else {
+          showToast(data.detail || 'Failed to start run', 'err');
+          btn.disabled = false;
+          btn.textContent = '▶ Run now';
+        }
+      } catch (e) {
+        showToast('Network error', 'err');
+        btn.disabled = false;
+        btn.textContent = '▶ Run now';
+      }
+    }
+
+    // ── Test connection ───────────────────────────────────────────────────────
+
+    async function testConnection() {
+      const btn = document.getElementById('btn-test');
+      btn.disabled = true;
+      btn.textContent = 'Testing…';
+      clearConnStatus();
+
+      const payload = {
+        gitlab_project_url: document.getElementById('gitlab_project_url').value.trim(),
+        gitlab_api_token:   document.getElementById('gitlab_api_token').value.trim(),
+      };
+
+      try {
+        const res  = await fetch('/api/cicd/test-connection', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (data.ok) {
+          setConnStatus(`Connected to ${data.project_name || 'project'}`, 'ok');
+        } else {
+          setConnStatus(data.error || 'Connection failed', 'err');
+        }
+      } catch (e) {
+        setConnStatus('Network error', 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Test connection';
+      }
+    }
+
+    // ── Save config ───────────────────────────────────────────────────────────
+
+    async function saveConfig() {
+      const urlsOk =
+        validateUrl('gitlab_project_url', 'err_gitlab_url') &
+        validateUrl('target_url', 'err_target_url');
+      if (!urlsOk) return;
+
+      const btn = document.getElementById('btn-save');
+      btn.disabled = true;
+      btn.textContent = 'Saving…';
+
+      const payload = {
+        gitlab_project_url:   document.getElementById('gitlab_project_url').value.trim(),
+        gitlab_api_token:     document.getElementById('gitlab_api_token').value.trim(),
+        gitlab_service_token: document.getElementById('gitlab_service_token').value.trim(),
+        target_url:           document.getElementById('target_url').value.trim(),
+        watch_branch:         document.getElementById('watch_branch').value.trim() || 'main',
+        scan_mode_mr:         document.getElementById('scan_mode_mr').value,
+        severity_gate: {
+          critical: document.getElementById('gate_critical').value,
+          high:     document.getElementById('gate_high').value,
+          medium:   document.getElementById('gate_medium').value,
+          low:      document.getElementById('gate_low').value,
+        },
+        nightly_schedule: {
+          enabled:  document.getElementById('nightly_enabled').checked,
+          time:     document.getElementById('nightly_time').value,
+          timezone: document.getElementById('nightly_tz').value,
+        },
+      };
+
+      try {
+        const res = await fetch('/api/cicd/config', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payload),
+        });
+        if (res.ok) {
+          showToast('Configuration saved', 'ok');
+          setTimeout(async () => { await loadConfig(); }, 600);
+        } else {
+          const err = await res.json().catch(() => ({}));
+          showToast(err.detail || 'Failed to save', 'err');
+        }
+      } catch (e) {
+        showToast('Network error — could not save', 'err');
+      } finally {
+        btn.disabled = false;
+        btn.textContent = 'Save configuration';
+      }
+    }
+
+    // ── Dropdown menus ─────────────────────────────────────────────
+    document.querySelectorAll('.nav-dropdown-toggle').forEach(toggle => {
+      toggle.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const dropdown = toggle.closest('.nav-dropdown');
+        const wasOpen = dropdown.classList.contains('open');
+        document.querySelectorAll('.nav-dropdown').forEach(d => d.classList.remove('open'));
+        if (!wasOpen) dropdown.classList.add('open');
+      });
+    });
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.nav-dropdown').forEach(d => d.classList.remove('open'));
+    });
+    // Highlight settings gear since we're on CI/CD config page
+    document.querySelector('#dropdown-settings .nav-dropdown-toggle')?.classList.add('active');
+
+    // Boot
+    loadConfig();
+  </script>
+</body>
+</html>
