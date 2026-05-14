@@ -1198,6 +1198,8 @@ class CampaignRequest(BaseModel):
     campaign_name: str = ""
     max_attacks: int = 9
     priority_weights: dict[str, float] | None = None
+    budget_limit_usd: float | None = None
+    circuit_breaker: dict | None = None  # keys: max_consecutive_pass, min_signal_ratio
 
 
 @app.post("/api/campaign/run")
@@ -1237,7 +1239,11 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
         # Persist campaign and attack plans
         if _db_pool:
             try:
-                await create_campaign_run(_db_pool, campaign_id, campaign_name, req.categories, total)
+                await create_campaign_run(
+                    _db_pool, campaign_id, campaign_name, req.categories, total,
+                    budget_limit_usd=req.budget_limit_usd,
+                    config=req.circuit_breaker or {},
+                )
             except Exception as exc:
                 logger.warning("Failed to create campaign record: %s", exc)
 
@@ -1338,6 +1344,26 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
 
             elapsed_s = int(_time.monotonic() - t0)
 
+            # Check if campaign was paused by circuit breaker
+            if _db_pool:
+                try:
+                    cr = await _db_pool.fetchrow(
+                        "SELECT status, summary FROM campaign_runs WHERE id = $1",
+                        campaign_id,
+                    )
+                    if cr and cr["status"] == "paused":
+                        summary = json.loads(cr["summary"]) if isinstance(cr["summary"], str) else (cr["summary"] or {})
+                        yield json.dumps({
+                            "paused": True,
+                            "reason": summary.get("pause_reason", "Circuit breaker tripped"),
+                            "completed": len(last_status),
+                            "total": total,
+                            "campaign_name": campaign_name,
+                        }) + "\n"
+                        break
+                except Exception:
+                    pass
+
             if completed >= total:
                 if _db_pool:
                     try:
@@ -1362,6 +1388,23 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
         _cancel_events.pop(campaign_id, None)
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+@app.post("/api/campaign/{campaign_id}/resume")
+async def resume_campaign_endpoint(
+    _session: DashboardAuth, campaign_id: str
+) -> dict:
+    """Resume a paused campaign — re-queues skipped attacks."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    from redteam_forge.db.connection import resume_campaign as db_resume
+    from redteam_forge.db.connection import insert_pipeline_event
+    requeued = await db_resume(_db_pool, campaign_id)
+    await insert_pipeline_event(
+        _db_pool, campaign_id, "circuit_breaker", "resume",
+        detail={"requeued_attacks": requeued},
+    )
+    return {"resumed": True, "requeued_attacks": requeued}
 
 
 # ── CI/CD Configuration ───────────────────────────────────────────────────────

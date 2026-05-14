@@ -206,18 +206,22 @@ async def create_campaign_run(
     name: str,
     categories: list[str],
     total_attacks: int,
+    budget_limit_usd: float | None = None,
+    config: dict | None = None,
 ) -> None:
     """Insert a new campaign run record."""
     async with pool.acquire() as conn:
         await conn.execute(
             """
-            INSERT INTO campaign_runs (id, name, categories, total_attacks)
-            VALUES ($1, $2, $3, $4)
+            INSERT INTO campaign_runs (id, name, categories, total_attacks, budget_limit_usd, config)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb)
             """,
             campaign_id,
             name,
             ",".join(categories),
             total_attacks,
+            budget_limit_usd,
+            json.dumps(config or {}),
         )
 
 
