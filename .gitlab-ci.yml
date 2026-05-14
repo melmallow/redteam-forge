@@ -1,0 +1,104 @@
+image: python:3.12-slim
+
+stages:
+  - deploy-target
+  - redteam-scan
+  - evaluate
+  - report
+  - gate
+
+variables:
+  TARGET_URL: $CI_ENVIRONMENT_URL
+  REDTEAM_API_KEY: $REDTEAM_FORGE_API_KEY
+  SCAN_MODE: "fast"
+
+.rules-common: &rules-common
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+
+confirm-target:
+  stage: deploy-target
+  <<: *rules-common
+  script:
+    - ./scripts/cicd/verify_target.sh $TARGET_URL
+
+redteam-scan:
+  stage: redteam-scan
+  <<: *rules-common
+  variables:
+    SCAN_MODE: "fast"
+  script:
+    - pip install requests && python scripts/cicd/run_scan.py --target $TARGET_URL --mode $SCAN_MODE --output ./reports/scan_raw.json
+  artifacts:
+    paths:
+      - reports/scan_raw.json
+    expire_in: 30 days
+  needs:
+    - confirm-target
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      variables:
+        SCAN_MODE: "fast"
+    - if: '$CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH'
+      variables:
+        SCAN_MODE: "full"
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+
+evaluate-findings:
+  stage: evaluate
+  script:
+    - python scripts/cicd/evaluate.py --input ./reports/scan_raw.json --output ./reports/findings.json
+  artifacts:
+    paths:
+      - reports/findings.json
+    reports:
+      sast: reports/findings_gl_sast.json
+  needs:
+    - redteam-scan
+
+report-findings:
+  stage: report
+  script:
+    - python scripts/cicd/document.py --findings ./reports/findings.json --output ./reports/vulnerability_report.md
+    - pip install requests && python scripts/cicd/notify_gitlab.py --findings ./reports/findings.json --mr-iid $CI_MERGE_REQUEST_IID --project-id $CI_PROJECT_ID --token $GITLAB_API_TOKEN
+    - python scripts/cicd/create_issues.py --findings ./reports/findings.json --severity-threshold high --project-id $CI_PROJECT_ID --token $GITLAB_API_TOKEN
+  artifacts:
+    paths:
+      - reports/vulnerability_report.md
+    expose_as: "Vulnerability Report"
+  needs:
+    - evaluate-findings
+
+severity-gate:
+  stage: gate
+  script:
+    - python scripts/cicd/gate.py --findings ./reports/findings.json --block-on critical --warn-on high,medium,low
+  needs:
+    - report-findings
+
+security-override:
+  stage: gate
+  when: manual
+  allow_failure: true
+  script:
+    - echo "Critical finding override acknowledged by $GITLAB_USER_LOGIN"
+    - python scripts/cicd/log_override.py --reviewer $GITLAB_USER_LOGIN --findings ./reports/findings.json
+  needs:
+    - severity-gate
+
+nightly-adversarial:
+  stage: redteam-scan
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "schedule"'
+  variables:
+    SCAN_MODE: "autonomous"
+  script:
+    - pip install requests && python scripts/cicd/run_scan.py --target $TARGET_URL --mode autonomous --output ./reports/scan_raw.json
+  artifacts:
+    paths:
+      - reports/scan_raw.json
+    expire_in: 30 days
+  needs:
+    - confirm-target
