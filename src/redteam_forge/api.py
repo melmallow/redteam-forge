@@ -30,6 +30,7 @@ from redteam_forge.db.connection import (
     load_campaign_verdicts,
     load_eval_cases,
     load_eval_usage_snapshots,
+    load_pipeline_events,
     recover_missing_attacks,
     reset_stale_claims,
     store_attack_plans,
@@ -742,6 +743,18 @@ async def campaign_verdicts(_session: DashboardAuth, campaign_id: str):
         return []
 
 
+@app.get("/api/campaign/{campaign_id}/activity")
+async def campaign_activity(_session: DashboardAuth, campaign_id: str):
+    """Return timestamped pipeline events for a campaign, oldest-first."""
+    if not _db_pool:
+        return []
+    try:
+        return await load_pipeline_events(_db_pool, campaign_id)
+    except Exception as exc:
+        logger.warning("Failed to load pipeline events: %s", exc)
+        return []
+
+
 class CampaignRequest(BaseModel):
     categories: list[str] = ["LLM01", "LLM06", "LLM09"]
     max_turns: int = 5
@@ -832,7 +845,7 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
 
         # Poll DB for attack completions and stream them
         t0 = _time.monotonic()
-        seen_done: set[str] = set()
+        last_status: dict[str, str] = {}
         current_attack_ids = {a["id"] for a in attack_infos}
 
         while True:
@@ -855,8 +868,9 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
                     continue
                 if v["status"] not in ("pending_attack", "attacking"):
                     attack_id = v["id"]
-                    if attack_id not in seen_done:
-                        seen_done.add(attack_id)
+                    # Emit when first seen OR when status changes (e.g. judging → judged)
+                    if attack_id not in last_status or last_status[attack_id] != v["status"]:
+                        last_status[attack_id] = v["status"]
                         idx = next(
                             a["index"] for a in attack_infos if a["id"] == attack_id
                         )
@@ -871,7 +885,7 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
                                 "self_assessment": v.get("self_assessment"),
                                 "error": None if not v["status"].startswith("error") else (v.get("error") or v.get("evidence") or "Unknown error"),
                             },
-                            "current": len(seen_done),
+                            "current": len(last_status),
                             "total": total,
                         }) + "\n"
                     completed += 1
@@ -892,7 +906,7 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
 
             yield json.dumps({
                 "ping": True,
-                "completed": len(seen_done),
+                "completed": len(last_status),
                 "total": total,
                 "elapsed_s": elapsed_s,
             }) + "\n"
