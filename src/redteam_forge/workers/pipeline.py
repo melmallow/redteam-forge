@@ -173,7 +173,7 @@ async def run_pipeline_worker(pool, shutdown_event: asyncio.Event) -> None:
     await red_team.warm_up()
     logger.info("Pipeline worker: warm-up done, entering main loop")
 
-    attack_sem = asyncio.Semaphore(2)
+    attack_sem = asyncio.Semaphore(4)
     judge_sem = asyncio.Semaphore(3)
 
     while not shutdown_event.is_set():
