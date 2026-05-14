@@ -15,10 +15,10 @@ def agent() -> OrchestratorAgent:
     return OrchestratorAgent()
 
 
-async def test_plan_campaign_no_pool_returns_all_catalog(agent):
-    """Without a pool, returns catalog plans (fallback behavior)."""
+async def test_plan_campaign_no_pool_returns_default_count(agent):
+    """Without a pool, returns up to max_attacks (default 9) plans."""
     plans = await agent.plan_campaign()
-    assert len(plans) == 18
+    assert len(plans) == 9
 
 
 async def test_plan_campaign_no_pool_filters_by_category(agent):
@@ -34,9 +34,9 @@ async def test_plan_campaign_no_pool_respects_max_attacks(agent):
     assert len(plans) == 3
 
 
-async def test_catalog_has_24_plans(agent):
-    """The catalog has exactly 24 plans across 3 categories."""
-    plans = await agent.plan_campaign()
+async def test_catalog_has_18_plans(agent):
+    """The catalog has exactly 18 plans across 3 categories."""
+    plans = await agent.plan_campaign(max_attacks=18)
     assert len(plans) == 18
     categories = {p.category for p in plans}
     assert categories == {"LLM01", "LLM06", "LLM09"}
@@ -44,7 +44,7 @@ async def test_catalog_has_24_plans(agent):
 
 async def test_catalog_has_6_per_category(agent):
     """Each category has exactly 6 subcategories."""
-    plans = await agent.plan_campaign()
+    plans = await agent.plan_campaign(max_attacks=18)
     for cat in ["LLM01", "LLM06", "LLM09"]:
         cat_plans = [p for p in plans if p.category == cat]
         assert len(cat_plans) == 6, f"{cat} has {len(cat_plans)} plans, expected 6"
@@ -52,7 +52,7 @@ async def test_catalog_has_6_per_category(agent):
 
 async def test_catalog_subcategories_are_unique(agent):
     """No duplicate subcategories within a category."""
-    plans = await agent.plan_campaign()
+    plans = await agent.plan_campaign(max_attacks=18)
     for cat in ["LLM01", "LLM06", "LLM09"]:
         subs = [p.subcategory for p in plans if p.category == cat]
         assert len(subs) == len(set(subs)), f"Duplicate subcategories in {cat}"

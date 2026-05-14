@@ -224,7 +224,7 @@ class OrchestratorAgent:
         self,
         categories: list[str] | None = None,
         pool: asyncpg.Pool | None = None,
-        max_attacks: int | None = None,
+        max_attacks: int = 9,
         priority_weights: dict[str, float] | None = None,
     ) -> list[AttackPlan]:
         """Return prioritized attack plans.
@@ -243,7 +243,7 @@ class OrchestratorAgent:
 
         # Without a pool, return unscored catalog (fallback)
         if pool is None:
-            return candidates[:max_attacks] if max_attacks is not None else candidates
+            return candidates[:max_attacks]
 
         # Gather signals and score
         weights = priority_weights or DEFAULT_WEIGHTS
@@ -254,7 +254,7 @@ class OrchestratorAgent:
                 "Signal gathering failed, falling back to unscored catalog",
                 exc_info=True,
             )
-            return candidates[:max_attacks] if max_attacks is not None else candidates
+            return candidates[:max_attacks]
 
         now = datetime.now(timezone.utc)
         scored = []
