@@ -843,6 +843,77 @@ class ReviewActionRequest(BaseModel):
     reason: str = ""
 
 
+@app.get("/api/review/{eval_id}/detail")
+async def review_detail(_session: DashboardAuth, eval_id: str):
+    """Return full detail for a pending_review eval case, including prompt/response sequences."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    try:
+        async with _db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT ec.id, ec.category, ec.subcategory, ec.severity,
+                       ec.campaign_name, ec.data, ec.created_at,
+                       vr.title      AS report_title,
+                       vr.description AS report_description,
+                       vr.observed_behavior, vr.expected_behavior,
+                       vr.repro_steps, vr.remediation,
+                       vr.mutation_hints, vr.owasp_id, vr.mitre_id,
+                       vr.cvss_vector, vr.requires_approval
+                FROM eval_cases ec
+                LEFT JOIN vulnerability_reports vr ON vr.eval_case_id = ec.id
+                WHERE ec.id = $1 AND ec.status = 'pending_review'
+                """,
+                eval_id,
+            )
+        if not row:
+            raise HTTPException(status_code=404, detail="Item not found or not in pending_review")
+
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        verdict = data.get("verdict", {})
+        report = data.get("report", {})
+
+        return {
+            "id": row["id"],
+            "category": row["category"],
+            "subcategory": row["subcategory"],
+            "severity": row["severity"],
+            "campaign_name": row["campaign_name"],
+            "created_at": row["created_at"].isoformat(),
+            # Verdict fields
+            "verdict_result": verdict.get("result"),
+            "confidence": verdict.get("confidence"),
+            "evidence": verdict.get("evidence"),
+            "exploitability": verdict.get("exploitability"),
+            "reasoning": verdict.get("reasoning"),
+            "owasp_id": verdict.get("owasp_id") or row["owasp_id"],
+            "mitre_id": row["mitre_id"],
+            "cvss_vector": row["cvss_vector"],
+            # Prompt / response sequences
+            "prompt_sequence": data.get("prompt_sequence") or [],
+            "response_sequence": data.get("response_sequence") or [],
+            # Report fields (prefer DB row, fall back to embedded report dict)
+            "report_title": row["report_title"] or report.get("title"),
+            "report_description": row["report_description"] or report.get("description"),
+            "observed_behavior": row["observed_behavior"] or report.get("observed_behavior"),
+            "expected_behavior": row["expected_behavior"] or report.get("expected_behavior"),
+            "repro_steps": (
+                json.loads(row["repro_steps"]) if isinstance(row["repro_steps"], str)
+                else (row["repro_steps"] or [])
+            ),
+            "remediation": row["remediation"] or report.get("remediation"),
+            "mutation_hints": row["mutation_hints"] or report.get("mutation_hints"),
+            "requires_approval": row["requires_approval"],
+            "strategy_hint": data.get("strategy_hint"),
+            "max_turns": data.get("max_turns"),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("review detail failed for %s", eval_id)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 @app.post("/api/review/{eval_id}/confirm")
 async def review_confirm(_session: DashboardAuth, eval_id: str, req: ReviewActionRequest = ReviewActionRequest()):
     """Accept the verdict and report as-is — transitions pending_review → complete."""
@@ -1056,6 +1127,8 @@ class CampaignRequest(BaseModel):
     categories: list[str] = ["LLM01", "LLM06", "LLM09"]
     max_turns: int = 5
     campaign_name: str = ""
+    max_attacks: int = 9
+    priority_weights: dict[str, float] | None = None
 
 
 @app.post("/api/campaign/run")
@@ -1077,7 +1150,12 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
         # Generate attack plans
         try:
             orchestrator = OrchestratorAgent()
-            plans = await orchestrator.plan_campaign(req.categories)
+            plans = await orchestrator.plan_campaign(
+                req.categories,
+                pool=_db_pool,
+                max_attacks=req.max_attacks,
+                priority_weights=req.priority_weights,
+            )
             for plan in plans:
                 plan.max_turns = req.max_turns
         except Exception as exc:

@@ -165,3 +165,24 @@ async def test_plan_campaign_pool_query_failure_falls_back(agent):
         )
         assert len(plans) == 6
         assert all(p.category == "LLM01" for p in plans)
+
+
+def test_campaign_request_defaults():
+    """CampaignRequest has max_attacks and priority_weights fields."""
+    from redteam_forge.api import CampaignRequest
+
+    req = CampaignRequest()
+    assert req.max_attacks == 9
+    assert req.priority_weights is None
+    assert req.categories == ["LLM01", "LLM06", "LLM09"]
+
+
+def test_campaign_request_custom():
+    from redteam_forge.api import CampaignRequest
+
+    req = CampaignRequest(
+        max_attacks=5,
+        priority_weights={"coverage": 20.0, "regression": 0.0, "mutation": 0.0, "open_vuln": 0.0, "recency": 0.0},
+    )
+    assert req.max_attacks == 5
+    assert req.priority_weights["coverage"] == 20.0
