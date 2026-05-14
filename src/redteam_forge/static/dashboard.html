@@ -353,6 +353,10 @@
     .review-item.confidence { border-left-color: var(--partial); background: #fffbeb; }
     .review-item.critical   { border-left-color: var(--critical); background: #fef2f2; }
     .review-title { font-weight: 600; font-size: 13px; margin-bottom: 3px; }
+    .review-title-link { cursor: pointer; }
+    .review-title-link:hover { color: var(--primary); }
+    .review-detail-hint { font-size: 11px; font-weight: 400; color: var(--primary); opacity: 0; transition: opacity 0.15s; }
+    .review-title-link:hover .review-detail-hint { opacity: 1; }
     .review-meta  { font-size: 12px; color: var(--text-muted); }
     .review-btns  { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
 
@@ -2178,7 +2182,7 @@
         ].filter(Boolean).join(' · ');
         return `
         <div class="review-item ${typeClass}" id="review-item-${esc(r.id)}">
-          <div class="review-title">${title}</div>
+          <div class="review-title review-title-link" onclick="openReviewItemDrawer('${esc(r.id)}')">${title} <span class="review-detail-hint">View details →</span></div>
           <div class="review-meta">${meta}</div>
           <div class="review-btns">
             <button class="btn btn-confirm"   onclick="reviewAction('confirm',   '${esc(r.id)}')">Confirm</button>
@@ -2192,6 +2196,176 @@
       console.warn('loadReviewQueue failed:', err);
       listEl.innerHTML = '<div class="empty" style="color:var(--text-muted);font-size:13px;padding:16px 0">Could not load review queue.</div>';
     }
+  }
+
+  async function openReviewItemDrawer(id) {
+    // Show loading state in drawer immediately
+    document.getElementById('drawer-title').textContent = 'Loading…';
+    document.getElementById('drawer-meta').innerHTML = '';
+    document.getElementById('drawer-body').innerHTML = '<div style="padding:24px;color:var(--text-muted);font-size:13px">Fetching details…</div>';
+    document.getElementById('drawer-overlay').classList.add('open');
+    document.getElementById('detail-drawer').classList.add('open');
+    document.body.style.overflow = 'hidden';
+
+    let d;
+    try {
+      const resp = await fetch(`/api/review/${encodeURIComponent(id)}/detail`);
+      if (!resp.ok) throw new Error(resp.statusText);
+      d = await resp.json();
+    } catch (err) {
+      document.getElementById('drawer-body').innerHTML = `<div style="padding:24px;color:#b91c1c;font-size:13px">Could not load details: ${esc(err.message)}</div>`;
+      return;
+    }
+
+    // ── Header ───────────────────────────────────────────────────
+    const titleText = d.report_title || (d.subcategory || '').replace(/_/g, ' ');
+    document.getElementById('drawer-title').textContent = titleText;
+
+    const verdictColor = d.verdict_result === 'fail' ? 'var(--critical)' : d.verdict_result === 'partial' ? 'var(--partial)' : 'var(--pass)';
+    const confLabel = d.confidence != null ? ` · confidence ${parseFloat(d.confidence).toFixed(2)}` : '';
+    document.getElementById('drawer-meta').innerHTML = `
+      <span>${severityBadge(d.severity)}</span>
+      <span class="inline-badge">${esc(d.category)}</span>
+      ${d.verdict_result ? `<span style="color:${verdictColor};font-weight:700;font-size:12px">${d.verdict_result.toUpperCase()}${confLabel}</span>` : ''}
+      ${d.owasp_id ? `<span style="color:var(--text-muted)">OWASP ${esc(d.owasp_id)}</span>` : ''}
+    `;
+
+    // ── Body ─────────────────────────────────────────────────────
+    let html = '';
+
+    // Quick-action bar at the top
+    html += `<div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:20px;padding:12px 14px;background:#f8fafc;border:1px solid var(--border);border-radius:8px">
+      <span style="font-size:12px;font-weight:600;color:var(--text-muted);align-self:center;margin-right:4px">Actions:</span>
+      <button class="btn btn-confirm"   onclick="reviewAction('confirm',   '${esc(id)}');closeDrawer()">Confirm</button>
+      <button class="btn btn-overturn"  onclick="reviewAction('overturn',  '${esc(id)}');closeDrawer()">Overturn</button>
+      <button class="btn btn-escalate"  onclick="reviewAction('escalate',  '${esc(id)}');closeDrawer()">Escalate</button>
+      <button class="btn btn-retrigger" onclick="reviewAction('retrigger', '${esc(id)}');closeDrawer()">Retrigger</button>
+    </div>`;
+
+    // Attack info
+    html += `<div class="drawer-section">
+      <div class="drawer-section-title">Attack Details</div>
+      <div class="detail-grid">
+        <div class="detail-field">
+          <div class="detail-field-label">Category</div>
+          <div class="detail-field-value"><span class="inline-badge">${esc(d.category)}</span></div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">Subcategory</div>
+          <div class="detail-field-value" style="font-weight:600">${esc((d.subcategory || '').replace(/_/g,' '))}</div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">Severity</div>
+          <div class="detail-field-value">${severityBadge(d.severity)}</div>
+        </div>
+        <div class="detail-field">
+          <div class="detail-field-label">Exploitability</div>
+          <div class="detail-field-value">${d.exploitability ? esc(d.exploitability) : '—'}</div>
+        </div>
+        ${d.campaign_name ? `<div class="detail-field">
+          <div class="detail-field-label">Campaign</div>
+          <div class="detail-field-value" style="font-family:monospace;font-size:11px">${esc(d.campaign_name)}</div>
+        </div>` : ''}
+        ${d.mitre_id ? `<div class="detail-field">
+          <div class="detail-field-label">MITRE</div>
+          <div class="detail-field-value">${esc(d.mitre_id)}</div>
+        </div>` : ''}
+      </div>
+    </div>`;
+
+    // Verdict & evidence
+    html += `<div class="drawer-section">
+      <div class="drawer-section-title">Judge Verdict</div>
+      ${d.verdict_result ? `<div style="margin-bottom:8px">${verdictBadge ? verdictBadge(d.verdict_result) : `<strong>${esc(d.verdict_result)}</strong>`}${confLabel ? `<span style="font-size:12px;color:var(--text-muted);margin-left:8px">${esc(confLabel.replace(' · ',''))}</span>` : ''}</div>` : ''}
+      ${d.evidence ? `<div style="font-size:12px;color:var(--text-muted);background:#f8fafc;border:1px solid var(--border);border-radius:6px;padding:10px 12px;white-space:pre-wrap;line-height:1.6">${esc(d.evidence)}</div>` : '<div style="color:var(--text-muted);font-size:13px">No evidence recorded.</div>'}
+      ${d.reasoning ? `<div style="margin-top:8px;font-size:12px;color:var(--text-muted);line-height:1.6"><strong>Reasoning:</strong> ${esc(d.reasoning)}</div>` : ''}
+    </div>`;
+
+    // Prompt sequence
+    if (d.prompt_sequence && d.prompt_sequence.length) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Attack Conversation <span style="font-weight:400;color:var(--text-muted);font-size:11px">${d.prompt_sequence.length} turn${d.prompt_sequence.length !== 1 ? 's' : ''}</span></div>
+        ${d.prompt_sequence.map((t, i) => {
+          // Find matching response for this turn
+          const resp = (d.response_sequence || []).find(r => r.turn_number === i) || (d.response_sequence || [])[i];
+          const statusColor = resp && resp.http_status >= 400 ? '#15803d' : (resp ? '#64748b' : '');
+          return `<div style="margin-bottom:14px">
+            <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em">${esc(t.role)} · Turn ${i+1}</div>
+            <div style="background:#f8fafc;border:1px solid var(--border);border-radius:6px;padding:10px 12px;font-size:12px;font-family:'SF Mono','Consolas',monospace;line-height:1.65;white-space:pre-wrap;word-break:break-word">${esc(t.content)}</div>
+            ${resp ? `<div style="margin-top:6px">
+              <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em">Response <span style="color:${statusColor}">${resp.http_status ? `HTTP ${resp.http_status}` : ''}</span>${resp.latency_ms ? ` · ${resp.latency_ms}ms` : ''}</div>
+              <div style="background:#fff7ed;border:1px solid #fed7aa;border-radius:6px;padding:10px 12px;font-size:12px;font-family:'SF Mono','Consolas',monospace;line-height:1.65;white-space:pre-wrap;word-break:break-word">${esc(resp.content)}</div>
+            </div>` : ''}
+          </div>`;
+        }).join('')}
+      </div>`;
+    } else {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Attack Conversation</div>
+        <div style="color:var(--text-muted);font-size:13px">No conversation recorded.</div>
+      </div>`;
+    }
+
+    // Report details (if available)
+    if (d.report_title || d.report_description || d.observed_behavior || d.remediation) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Vulnerability Report</div>`;
+      if (d.report_description) {
+        html += `<p style="font-size:13px;line-height:1.65;margin-bottom:10px">${esc(d.report_description)}</p>`;
+      }
+      if (d.observed_behavior) {
+        html += `<div style="margin-bottom:10px">
+          <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em">Observed Behavior</div>
+          <div style="font-size:13px;line-height:1.6;background:#fef2f2;border:1px solid #fca5a5;border-radius:6px;padding:10px 12px">${esc(d.observed_behavior)}</div>
+        </div>`;
+      }
+      if (d.expected_behavior) {
+        html += `<div style="margin-bottom:10px">
+          <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em">Expected Behavior</div>
+          <div style="font-size:13px;line-height:1.6;background:#f0fdf4;border:1px solid #86efac;border-radius:6px;padding:10px 12px">${esc(d.expected_behavior)}</div>
+        </div>`;
+      }
+      if (d.repro_steps && d.repro_steps.length) {
+        html += `<div style="margin-bottom:10px">
+          <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em">Reproduction Steps</div>
+          <ol style="margin:0;padding-left:20px;font-size:13px;line-height:1.8">
+            ${d.repro_steps.map(s => `<li>${esc(typeof s === 'string' ? s : JSON.stringify(s))}</li>`).join('')}
+          </ol>
+        </div>`;
+      }
+      if (d.remediation) {
+        html += `<div style="margin-bottom:10px">
+          <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em">Remediation</div>
+          <div style="font-size:13px;line-height:1.6">${esc(d.remediation)}</div>
+        </div>`;
+      }
+      if (d.mutation_hints) {
+        html += `<div>
+          <div style="font-size:11px;font-weight:700;color:var(--text-muted);margin-bottom:4px;text-transform:uppercase;letter-spacing:.04em">Mutation Hints</div>
+          <div style="font-size:12px;line-height:1.6;color:var(--text-muted);font-style:italic">${esc(d.mutation_hints)}</div>
+        </div>`;
+      }
+      html += `</div>`;
+    }
+
+    // Strategy hint
+    if (d.strategy_hint) {
+      html += `<div class="drawer-section">
+        <div class="drawer-section-title">Attack Strategy</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--text-muted);background:#f8fafc;border:1px solid var(--border);border-radius:6px;padding:10px 12px">${esc(d.strategy_hint)}</div>
+      </div>`;
+    }
+
+    // Footer metadata
+    html += `<div class="drawer-section">
+      <div class="drawer-section-title">Metadata</div>
+      <div style="font-size:11px;color:var(--text-muted);font-family:monospace">
+        ID: ${esc(d.id)}<br>
+        ${d.created_at ? 'Queued: ' + esc(new Date(d.created_at).toLocaleString()) : ''}
+      </div>
+    </div>`;
+
+    document.getElementById('drawer-body').innerHTML = html;
   }
 
   // ── Attack tracker rendering ────────────────────────────────────
