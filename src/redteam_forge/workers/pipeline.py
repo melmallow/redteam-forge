@@ -1,9 +1,13 @@
 """Background pipeline worker for attack/judge/doc stages.
 
 Polls the database for pending work and processes each stage:
-  - pending_attack → attacking → pending_judge
-  - pending_judge  → judging   → judged / pending_doc
-  - pending_doc    → documenting → complete
+  - pending_attack → attacking  → pending_judge
+  - pending_judge  → judging    → judged / pending_doc
+  - pending_doc    → documenting → pending_review (CRITICAL/HIGH or low-confidence)
+                                 → complete        (medium/low, confidence ≥ 0.7)
+
+Human review actions (confirm / overturn / escalate / retrigger) are handled by
+the API layer and transition pending_review rows out of the queue.
 """
 
 from __future__ import annotations
@@ -178,11 +182,21 @@ async def process_doc(row: dict, doc: DocumentationAgent, pool) -> None:
         usage = dict(merged.get("_usage") or {})
         usage["documentation"] = doc_usage
         merged["_usage"] = usage
-        await update_eval_status(pool, row_id, "complete", merged)
+
+        # Determine whether this report requires human approval before publication.
+        # Gate 1: CRITICAL / HIGH severity (set by the Documentation Agent).
+        # Gate 2: low-confidence verdict (confidence < 0.7, regardless of severity).
+        report_requires_approval = getattr(report, "_requires_approval", False)
+        verdict_low_confidence = verdict.confidence < 0.7
+        verdict_human_flag = verdict_data.get("human_review_required", False)
+        needs_human_review = report_requires_approval or verdict_low_confidence or verdict_human_flag
+        next_status = "pending_review" if needs_human_review else "complete"
+
+        await update_eval_status(pool, row_id, next_status, merged)
 
         # Persist to dedicated vulnerability_reports table for queryable status tracking
         try:
-            await store_vulnerability_report({
+            await store_vulnerability_report(pool, {
                 "id": report.report_id,
                 "eval_case_id": row_id,
                 "campaign_id": campaign_id,
@@ -206,8 +220,9 @@ async def process_doc(row: dict, doc: DocumentationAgent, pool) -> None:
         await insert_pipeline_event(pool, campaign_id, "documentation", "complete",
                                     attack_id=row_id, category=category, subcategory=subcategory,
                                     detail={"report_id": report.report_id, "severity": verdict.severity.value,
-                                            "requires_approval": getattr(report, "_requires_approval", False)})
-        logger.info("Doc complete for %s → complete (report %s)", row_id, report.report_id)
+                                            "requires_approval": report_requires_approval,
+                                            "next_status": next_status})
+        logger.info("Doc complete for %s → %s (report %s)", row_id, next_status, report.report_id)
     except Exception:
         logger.exception("Doc generation failed for %s", row_id)
         await insert_pipeline_event(pool, campaign_id, "documentation", "fail",
