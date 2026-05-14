@@ -29,7 +29,7 @@ from redteam_forge.db.connection import (
     update_campaign_spend,
     update_eval_status,
 )
-from redteam_forge.workers.circuit_breaker import check_campaign_health
+from redteam_forge.workers.circuit_breaker import check_campaign_health, sum_usage_usd
 from redteam_forge.models.contracts import (
     AttackPlan,
     AttackResult,
@@ -134,29 +134,25 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
         logger.info("Judge verdict for %s: %s → %s", row_id, verdict.result.value, next_status)
 
         # --- Circuit breaker check ---
-        # Calculate cumulative spend and update DB
-        total_usd = 0.0
-        for agent_usage in usage.values():
-            if isinstance(agent_usage, dict):
-                total_usd += float(agent_usage.get("usd", 0.0) if isinstance(agent_usage, dict) else 0.0)
-        await update_campaign_spend(pool, campaign_id, total_usd)
-
-        # Check campaign health
-        health = await check_campaign_health(pool, campaign_id)
-        if not health.ok:
-            logger.warning("Circuit breaker tripped for %s: %s", campaign_id, health.reason)
-            await pause_campaign(pool, campaign_id, health.reason)
-            skipped = await skip_pending_attacks(pool, campaign_id)
-            await insert_pipeline_event(
-                pool, campaign_id, "circuit_breaker", "trip",
-                detail={
-                    "reason": health.reason,
-                    "total_spent": health.total_spent,
-                    "signal_count": health.signal_count,
-                    "consecutive_pass": health.consecutive_pass,
-                    "skipped_attacks": skipped,
-                },
-            )
+        try:
+            health = await check_campaign_health(pool, campaign_id)
+            await update_campaign_spend(pool, campaign_id, health.total_spent)
+            if not health.ok:
+                logger.warning("Circuit breaker tripped for %s: %s", campaign_id, health.reason)
+                await pause_campaign(pool, campaign_id, health.reason)
+                skipped = await skip_pending_attacks(pool, campaign_id)
+                await insert_pipeline_event(
+                    pool, campaign_id, "circuit_breaker", "trip",
+                    detail={
+                        "reason": health.reason,
+                        "total_spent": health.total_spent,
+                        "signal_count": health.signal_count,
+                        "consecutive_pass": health.consecutive_pass,
+                        "skipped_attacks": skipped,
+                    },
+                )
+        except Exception:
+            logger.exception("Circuit breaker check failed for %s (verdict saved OK)", row_id)
     except Exception:
         logger.exception("Judge failed for %s", row_id)
         await insert_pipeline_event(pool, campaign_id, "judge", "fail",

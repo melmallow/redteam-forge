@@ -5,8 +5,6 @@ from __future__ import annotations
 from unittest.mock import AsyncMock, MagicMock, patch
 from uuid import uuid4
 
-import pytest
-
 from redteam_forge.models.contracts import Verdict
 from redteam_forge.models.enums import Severity, VerdictResult
 from redteam_forge.workers.circuit_breaker import CampaignHealth
@@ -106,6 +104,9 @@ async def test_worker_pauses_campaign_on_trip():
         assert len(cb_events) == 1
         assert cb_events[0][0][3] == "trip"
 
+        # Spend should be updated with cumulative total
+        mock_spend.assert_awaited_once()
+
 
 async def test_worker_continues_on_healthy():
     """When circuit breaker is healthy, no pause should occur."""
@@ -146,7 +147,7 @@ async def test_worker_continues_on_healthy():
         assert len(cb_events) == 0
 
 
-async def test_inflight_attacks_complete_after_trip():
+async def test_circuit_breaker_skipped_on_judge_error():
     """Judge errors should not trigger circuit breaker — only successful verdicts do."""
     from redteam_forge.workers.pipeline import process_judge
 

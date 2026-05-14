@@ -19,7 +19,7 @@ class CampaignHealth:
 _SIGNAL_RATIO_FLOOR_USD = 1.0
 
 
-def _sum_usage_usd(usage: dict) -> float:
+def sum_usage_usd(usage: dict) -> float:
     """Sum USD across all agents in a _usage dict."""
     total = 0.0
     for agent_data in usage.values():
@@ -47,7 +47,7 @@ def evaluate_health(
             signal_count=0, consecutive_pass=0, signal_ratio=0.0,
         )
 
-    total_spent = sum(_sum_usage_usd(u) for u in usages)
+    total_spent = sum(sum_usage_usd(u) for u in usages)
     signal_count = sum(1 for v in verdicts if v in ("fail", "partial"))
 
     # Count consecutive PASS verdicts at the tail

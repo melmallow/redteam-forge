@@ -1144,6 +1144,54 @@ async def campaign_activity(_session: DashboardAuth, campaign_id: str):
         return []
 
 
+@app.get("/api/attack/{attack_id}")
+async def get_attack_detail(_session: DashboardAuth, attack_id: str):
+    """Return full eval case detail for any attack by ID (prompt/response, verdict, report, usage, timing)."""
+    if not _db_pool:
+        raise HTTPException(status_code=503, detail="Database not available")
+    try:
+        async with _db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT id, category, subcategory, severity, campaign_name,
+                       data, status, created_at,
+                       attack_started_at, judge_started_at, doc_started_at
+                FROM eval_cases WHERE id = $1
+                """,
+                attack_id,
+            )
+        if not row:
+            raise HTTPException(status_code=404, detail="Attack not found")
+        data = json.loads(row["data"]) if isinstance(row["data"], str) else (row["data"] or {})
+        return {
+            "id": row["id"],
+            "category": row["category"],
+            "subcategory": row["subcategory"],
+            "severity": row["severity"],
+            "status": row["status"],
+            "campaign_name": row["campaign_name"],
+            "created_at": row["created_at"].isoformat() if row["created_at"] else None,
+            "attack_started_at": row["attack_started_at"].isoformat() if row["attack_started_at"] else None,
+            "judge_started_at": row["judge_started_at"].isoformat() if row["judge_started_at"] else None,
+            "doc_started_at": row["doc_started_at"].isoformat() if row["doc_started_at"] else None,
+            "prompt_sequence": data.get("prompt_sequence", []),
+            "response_sequence": data.get("response_sequence", []),
+            "verdict": data.get("verdict"),
+            "report": data.get("report"),
+            "_usage": data.get("_usage"),
+            "strategy_hint": data.get("strategy_hint"),
+            "turns_used": data.get("turns_used"),
+            "tokens_used": data.get("tokens_used"),
+            "self_assessment": data.get("self_assessment"),
+            "error": data.get("error"),
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("get_attack_detail failed for %s", attack_id)
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
 class CampaignRequest(BaseModel):
     categories: list[str] = ["LLM01", "LLM06", "LLM09"]
     max_turns: int = 5
@@ -1257,6 +1305,7 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
             else:
                 verdicts = []
 
+            _TERMINAL = {"judged", "complete", "pending_review", "error_attack", "error_judge", "error_doc"}
             completed = 0
             for v in verdicts:
                 # Skip results from previous campaign runs with the same name
@@ -1284,7 +1333,8 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
                             "current": len(last_status),
                             "total": total,
                         }) + "\n"
-                    completed += 1
+                    if v["status"] in _TERMINAL:
+                        completed += 1
 
             elapsed_s = int(_time.monotonic() - t0)
 

@@ -74,19 +74,62 @@
     }
     .nav-tab:hover { color: #e2e8f0; }
     .nav-tab.active { color: #fff; border-bottom-color: var(--primary); }
+    /* ── Dropdown menus ─────────────────────────────── */
+    .nav-dropdown {
+      position: relative;
+      display: flex;
+      align-items: stretch;
+    }
+    .nav-dropdown-toggle {
+      color: #94a3b8;
+      padding: 18px 18px;
+      cursor: pointer;
+      border-bottom: 3px solid transparent;
+      font-size: 13px;
+      font-weight: 500;
+      transition: color 0.15s, border-color 0.15s;
+      white-space: nowrap;
+      user-select: none;
+      display: flex;
+      align-items: center;
+      gap: 5px;
+    }
+    .nav-dropdown-toggle:hover { color: #e2e8f0; }
+    .nav-dropdown-toggle.active { color: #fff; border-bottom-color: var(--primary); }
+    .nav-dropdown-toggle .arrow { font-size: 18px; opacity: 0.6; }
+    .nav-dropdown-menu {
+      display: none;
+      position: absolute;
+      top: 100%;
+      left: 0;
+      background: var(--nav-bg);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 6px;
+      padding: 4px 0;
+      min-width: 180px;
+      box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+      z-index: 200;
+    }
+    .nav-dropdown.open .nav-dropdown-menu { display: block; }
+    .nav-dropdown-item {
+      color: #e2e8f0;
+      padding: 10px 16px;
+      font-size: 13px;
+      cursor: pointer;
+      transition: background 0.1s, color 0.1s;
+      white-space: nowrap;
+      display: block;
+      text-decoration: none;
+    }
+    .nav-dropdown-item:hover { background: rgba(255,255,255,0.1); color: #fff; }
+    .nav-dropdown-item.active { color: #fff; }
+
     .nav-right {
       margin-left: auto;
       display: flex;
       align-items: center;
       gap: 16px;
     }
-    .nav-right a {
-      color: #64748b;
-      font-size: 12px;
-      text-decoration: none;
-      transition: color 0.15s;
-    }
-    .nav-right a:hover { color: #94a3b8; }
 
     /* ── Layout ───────────────────────────────────────── */
     .page {
@@ -511,11 +554,31 @@
   <nav class="nav">
     <a class="nav-brand" href="/dashboard">redteam<span>-forge</span></a>
     <div class="nav-tabs">
-      <a class="nav-tab" href="/dashboard">Dashboard</a>
-      <a class="nav-tab active" href="/cicd-config">CI/CD Config</a>
+      <a class="nav-tab" href="/dashboard">Campaign Control</a>
+      <a class="nav-tab" href="/dashboard#activity">Agent Activity</a>
+      <div class="nav-dropdown" id="dropdown-reports">
+        <div class="nav-dropdown-toggle">Reports <span class="arrow">▾</span></div>
+        <div class="nav-dropdown-menu">
+          <a class="nav-dropdown-item" href="/dashboard#vulns">Vulnerability Reports</a>
+          <a class="nav-dropdown-item" href="/dashboard#review">Review Queue</a>
+          <a class="nav-dropdown-item" href="/dashboard#coverage">Coverage Map</a>
+          <a class="nav-dropdown-item" href="/dashboard#costs">Cost Analysis</a>
+        </div>
+      </div>
     </div>
     <div class="nav-right">
-      <a href="/logout">Sign out</a>
+      <div class="nav-dropdown" id="dropdown-settings">
+        <div class="nav-dropdown-toggle" style="font-size:26px;padding:18px 14px;">⚙ <span class="arrow">▾</span></div>
+        <div class="nav-dropdown-menu" style="right:0;left:auto;">
+          <a class="nav-dropdown-item" href="/dashboard#regression">Test Runs</a>
+          <a class="nav-dropdown-item active" href="/cicd-config">CI/CD Integration</a>
+          <div style="border-top:1px solid rgba(255,255,255,0.08);margin:4px 0;"></div>
+          <a class="nav-dropdown-item" href="/docs" target="_blank">API Docs</a>
+          <a class="nav-dropdown-item" href="/health" target="_blank">Health</a>
+          <div style="border-top:1px solid rgba(255,255,255,0.08);margin:4px 0;"></div>
+          <a class="nav-dropdown-item" href="/logout">Log out</a>
+        </div>
+      </div>
     </div>
   </nav>
 
@@ -1044,6 +1107,22 @@
         btn.textContent = 'Save configuration';
       }
     }
+
+    // ── Dropdown menus ─────────────────────────────────────────────
+    document.querySelectorAll('.nav-dropdown-toggle').forEach(toggle => {
+      toggle.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const dropdown = toggle.closest('.nav-dropdown');
+        const wasOpen = dropdown.classList.contains('open');
+        document.querySelectorAll('.nav-dropdown').forEach(d => d.classList.remove('open'));
+        if (!wasOpen) dropdown.classList.add('open');
+      });
+    });
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.nav-dropdown').forEach(d => d.classList.remove('open'));
+    });
+    // Highlight settings gear since we're on CI/CD config page
+    document.querySelector('#dropdown-settings .nav-dropdown-toggle')?.classList.add('active');
 
     // Boot
     loadConfig();
