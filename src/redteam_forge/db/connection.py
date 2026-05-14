@@ -94,6 +94,16 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
                 summary         JSONB
             )
         """)
+        # Budget and circuit-breaker columns on campaign_runs (idempotent)
+        for col in [
+            "budget_limit_usd DECIMAL(10,2)",
+            "budget_spent_usd DECIMAL(10,2) DEFAULT 0",
+            "config JSONB NOT NULL DEFAULT '{}'",
+        ]:
+            col_name = col.split()[0]
+            await conn.execute(f"""
+                ALTER TABLE campaign_runs ADD COLUMN IF NOT EXISTS {col}
+            """)
         await conn.execute("""
             CREATE TABLE IF NOT EXISTS pipeline_events (
                 id          BIGSERIAL   PRIMARY KEY,
