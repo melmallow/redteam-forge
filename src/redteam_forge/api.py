@@ -50,6 +50,7 @@ from redteam_forge.usage_cost import (
     merge_usage_spends,
 )
 from redteam_forge import auth
+from redteam_forge.scheduler import get_scheduler
 from redteam_forge.workers.pipeline import run_pipeline_worker
 
 logger = logging.getLogger(__name__)
@@ -106,9 +107,20 @@ async def lifespan(app: FastAPI):
             _db_pool = None
     else:
         print("[redteam-forge] DATABASE_URL not set — running without persistence")
+
+    # Start scheduler (works with or without DB)
+    scheduler = get_scheduler()
+    cicd_cfg = _load_cicd_config()
+    scheduler.configure(cicd_cfg, pool=_db_pool)
+    _shutdown_event = _shutdown_event or asyncio.Event()
+    await scheduler.start(_shutdown_event)
+    print("[redteam-forge] Scheduler started")
+
     yield
+
     if _shutdown_event:
         _shutdown_event.set()
+    await scheduler.stop()
     if _worker_task:
         _worker_task.cancel()
         try:
@@ -280,6 +292,15 @@ def dashboard(request: Request) -> FileResponse | RedirectResponse:
     if auth.auth_enabled() and not _session_ok(request):
         return RedirectResponse(url="/login", status_code=302)
     html_path = _STATIC / "dashboard.html"
+    return FileResponse(str(html_path), media_type="text/html")
+
+
+@app.get("/cicd-config", include_in_schema=False, response_model=None)
+def cicd_config_page(request: Request) -> FileResponse | RedirectResponse:
+    """Serve the CI/CD integration configuration page."""
+    if auth.auth_enabled() and not _session_ok(request):
+        return RedirectResponse(url="/login", status_code=302)
+    html_path = _STATIC / "cicd_config.html"
     return FileResponse(str(html_path), media_type="text/html")
 
 
@@ -1291,3 +1312,149 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
         _cancel_events.pop(campaign_id, None)
 
     return StreamingResponse(stream(), media_type="application/x-ndjson")
+
+
+# ── CI/CD Configuration ───────────────────────────────────────────────────────
+
+_CICD_CONFIG_PATH = Path("config/cicd_config.json")
+_TOKEN_MASK = "***"
+
+
+def _load_cicd_config() -> dict:
+    """Load CI/CD config from disk. Returns empty dict if not yet saved."""
+    if _CICD_CONFIG_PATH.exists():
+        try:
+            return json.loads(_CICD_CONFIG_PATH.read_text())
+        except Exception:
+            pass
+    return {}
+
+
+def _save_cicd_config(data: dict) -> None:
+    """Persist CI/CD config to disk, preserving existing tokens when masked value sent."""
+    _CICD_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    existing = _load_cicd_config()
+    # Preserve stored tokens if the client sends back the mask placeholder
+    for key in ("gitlab_api_token", "gitlab_service_token"):
+        if data.get(key) == _TOKEN_MASK:
+            data[key] = existing.get(key, "")
+    _CICD_CONFIG_PATH.write_text(json.dumps(data, indent=2))
+
+
+def _mask_cicd_config(cfg: dict) -> dict:
+    """Return a copy of the config with secret token values masked."""
+    masked = dict(cfg)
+    for key in ("gitlab_api_token", "gitlab_service_token"):
+        if masked.get(key):
+            masked[key] = _TOKEN_MASK
+    return masked
+
+
+@app.get("/api/cicd/config")
+async def get_cicd_config(_session: DashboardAuth) -> dict:
+    """Return current CI/CD integration config (tokens masked)."""
+    return _mask_cicd_config(_load_cicd_config())
+
+
+class CicdConfigRequest(BaseModel):
+    gitlab_project_url: str = ""
+    gitlab_api_token: str = ""
+    gitlab_service_token: str = ""
+    target_url: str = ""
+    watch_branch: str = "main"
+    scan_mode_mr: str = "fast"
+    severity_gate: dict = {}
+    nightly_schedule: dict = {}
+
+
+@app.post("/api/cicd/config")
+async def save_cicd_config(_session: DashboardAuth, req: CicdConfigRequest) -> dict:
+    """Save CI/CD integration config to disk and hot-reload the scheduler."""
+    try:
+        data = req.model_dump()
+        _save_cicd_config(data)
+        # Hot-reload the scheduler so the new schedule takes effect immediately
+        get_scheduler().update_config(_load_cicd_config())
+        return {"status": "saved"}
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+
+
+class CicdTestRequest(BaseModel):
+    gitlab_project_url: str = ""
+    gitlab_api_token: str = ""
+
+
+@app.post("/api/cicd/test-connection")
+async def test_cicd_connection(_session: DashboardAuth, req: CicdTestRequest) -> dict:
+    """Validate a GitLab API token by hitting the GitLab Projects API."""
+    import httpx as _httpx
+
+    token = req.gitlab_api_token
+    # If the client sent back the mask, use the stored token instead
+    if token == _TOKEN_MASK:
+        token = _load_cicd_config().get("gitlab_api_token", "")
+
+    if not token:
+        return {"ok": False, "error": "No API token provided"}
+
+    # Derive the GitLab API base URL from the project URL
+    project_url = req.gitlab_project_url.rstrip("/")
+    if not project_url:
+        return {"ok": False, "error": "No project URL provided"}
+
+    try:
+        # Extract host + encoded project path for GitLab REST API
+        from urllib.parse import urlparse, quote as _quote
+        parsed = urlparse(project_url)
+        gitlab_host = f"{parsed.scheme}://{parsed.netloc}"
+        # Remove leading slash; encode path for API
+        project_path = parsed.path.lstrip("/")
+        encoded_path = _quote(project_path, safe="")
+        api_url = f"{gitlab_host}/api/v4/projects/{encoded_path}"
+
+        async with _httpx.AsyncClient(timeout=10) as client:
+            resp = await client.get(api_url, headers={"PRIVATE-TOKEN": token})
+
+        if resp.status_code == 200:
+            data = resp.json()
+            return {"ok": True, "project_name": data.get("name_with_namespace", project_path)}
+        elif resp.status_code == 401:
+            return {"ok": False, "error": "Invalid token (401 Unauthorized)"}
+        elif resp.status_code == 403:
+            return {"ok": False, "error": "Token lacks required permissions (403 Forbidden)"}
+        elif resp.status_code == 404:
+            return {"ok": False, "error": "Project not found — check URL and token access"}
+        else:
+            return {"ok": False, "error": f"GitLab returned {resp.status_code}"}
+    except _httpx.ConnectError:
+        return {"ok": False, "error": "Could not reach GitLab — check the project URL"}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)}
+
+
+# ── Scheduled Runs ────────────────────────────────────────────────────────────
+
+@app.get("/api/scheduled-runs")
+async def list_scheduled_runs(_session: DashboardAuth, limit: int = 20) -> list[dict]:
+    """Return recent scheduled run history, newest first."""
+    scheduler = get_scheduler()
+    runs = await scheduler.load_runs(limit=limit)
+    # Also attach the next scheduled run time
+    return runs
+
+
+@app.get("/api/scheduled-runs/next")
+async def next_scheduled_run(_session: DashboardAuth) -> dict:
+    """Return the next scheduled run time (UTC ISO string) or null if disabled."""
+    scheduler = get_scheduler()
+    nxt = scheduler.next_scheduled_time()
+    return {"next_run_at": nxt.isoformat() if nxt else None}
+
+
+@app.post("/api/scheduled-runs/trigger")
+async def trigger_scheduled_run(_session: DashboardAuth) -> dict:
+    """Manually trigger an immediate regression run. Returns the new run_id."""
+    scheduler = get_scheduler()
+    run_id = await scheduler.trigger_now()
+    return {"status": "triggered", "run_id": run_id}

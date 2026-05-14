@@ -142,6 +142,25 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
             CREATE INDEX IF NOT EXISTS idx_vuln_reports_severity
             ON vulnerability_reports(severity)
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS scheduled_runs (
+                id              TEXT        PRIMARY KEY,
+                triggered_by    TEXT        NOT NULL DEFAULT 'scheduler',
+                triggered_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+                completed_at    TIMESTAMPTZ,
+                status          TEXT        NOT NULL DEFAULT 'running',
+                total           INT         NOT NULL DEFAULT 0,
+                passed          INT         NOT NULL DEFAULT 0,
+                failed          INT         NOT NULL DEFAULT 0,
+                target_url      TEXT,
+                duration_s      INT,
+                error           TEXT
+            )
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_scheduled_runs_triggered_at
+            ON scheduled_runs(triggered_at DESC)
+        """)
 
 
 # Keep old name as alias for compatibility
