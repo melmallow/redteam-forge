@@ -1262,6 +1262,7 @@
   // ── State ───────────────────────────────────────────────────────
   let allEvals = [];
   let allVulnReports = [];
+  let allCampaigns = [];
   let evalSummary = null;
   let costSummary = null;
   let lastRegressionResults = null; // persists across refreshes
@@ -1325,7 +1326,7 @@
     renderDemoAgents();
     renderCampaigns();
     renderDemoReview();
-    await Promise.all([loadEvalData(), loadVulnReports()]);
+    await Promise.all([loadEvalData(), loadCampaigns(), loadVulnReports()]);
     await populateCostCampaignFilter();
     await loadCostSummary();
     updateStats();
@@ -1354,6 +1355,9 @@
       allEvals = [];
       evalSummary = { total: 0, by_category: {}, by_severity: {} };
     }
+    // Rebuild lookup map so drill-down rows can open the detail drawer
+    window._evalById = {};
+    for (const e of allEvals) window._evalById[e.id] = e;
     updateStats();
     renderHeatmap();
     renderCoverageBreakdown();
@@ -1363,6 +1367,14 @@
     if (document.getElementById('panel-costs')?.classList.contains('active')) {
       await loadCostSummary();
       updateStats();
+    }
+  }
+
+  async function loadCampaigns() {
+    try {
+      allCampaigns = await apiFetch('/api/campaigns');
+    } catch {
+      allCampaigns = [];
     }
   }
 
@@ -1461,7 +1473,7 @@
   function drillCategory(catId) {
     const panel = document.getElementById('coverage-drill-panel');
     const owaspCat = OWASP.find(o => o.id === catId);
-    const catEvals = allEvals.filter(e => e.category === catId);
+    const catEvals = allEvals.filter(e => e.category === catId && e.verdict);
 
     // Deselect all tiles, highlight selected
     document.querySelectorAll('.heatmap-cell').forEach(c => c.style.outline = '');
@@ -1495,7 +1507,6 @@
       const subPass    = evals.filter(e => e.verdict === 'pass').length;
       const subFail    = evals.filter(e => e.verdict === 'fail').length;
       const subPartial = evals.filter(e => e.verdict === 'partial').length;
-      const subUnscored = evals.filter(e => !e.verdict).length;
       const subTotal   = evals.length;
       const subRate    = subScored.length ? Math.round(subPass / subScored.length * 100) : null;
 
@@ -1534,7 +1545,6 @@
               ${pillStyle(subPass, 'var(--pass)')}
               ${pillStyle(subFail, 'var(--fail)')}
               ${pillStyle(subPartial, 'var(--partial)')}
-              ${subUnscored > 0 ? pillStyle(subUnscored, 'var(--text-muted)') : ''}
             </span>
             ${ratePill}
           </div>
@@ -1635,12 +1645,11 @@
     const campFilter = document.getElementById('filter-campaign').value;
     const search     = (document.getElementById('filter-search').value || '').toLowerCase();
 
-    // Populate campaign dropdown from vuln report data
+    // Populate campaign dropdown from /api/campaigns
     const campSelect = document.getElementById('filter-campaign');
-    const campaigns = [...new Set(allVulnReports.map(r => r.campaign_name).filter(Boolean))].sort().reverse();
     const prevVal = campSelect.value;
-    campSelect.innerHTML = '<option value="">All Campaigns</option>' + campaigns.map(c =>
-      `<option value="${c}"${c === prevVal ? ' selected' : ''}>${c}</option>`
+    campSelect.innerHTML = '<option value="">All Campaigns</option>' + allCampaigns.map(c =>
+      `<option value="${c.name}"${c.name === prevVal ? ' selected' : ''}>${c.name}</option>`
     ).join('');
 
     let rows = allVulnReports.filter(r => {
@@ -3203,6 +3212,7 @@
   setInterval(() => {
     checkHealth();
     loadEvalData();
+    loadCampaigns();
     loadVulnReports();
   }, 30_000);
 
