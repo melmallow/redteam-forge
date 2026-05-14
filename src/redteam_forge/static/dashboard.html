@@ -802,6 +802,7 @@
     <div class="nav-tab" data-panel="costs">Cost Analysis</div>
     <div class="nav-tab" data-panel="review">Review Queue</div>
     <div class="nav-tab" data-panel="regression" id="tab-regression">Test Runs</div>
+    <div class="nav-tab" data-panel="activity" id="tab-activity">Agent Activity</div>
   </div>
   <div class="nav-right">
     <a class="nav-link" href="/logout">Log out</a>
@@ -856,7 +857,7 @@
         <div class="form-row">
           <div class="form-group">
             <label>Max Turns / Attack</label>
-            <input type="number" id="form-turns" value="5" min="1" max="10" />
+            <input type="number" id="form-turns" value="3" min="1" max="10" />
           </div>
           <div class="form-group">
             <label>Campaign Name</label>
@@ -1144,6 +1145,32 @@
       </div>
     </div>
   </div><!-- /panel-regression -->
+
+
+  <!-- ══════════════════════════════════════════════════
+       Tab 7: Agent Activity
+  ══════════════════════════════════════════════════ -->
+  <div class="panel" id="panel-activity">
+    <div class="section-header">Agent Activity</div>
+
+    <div class="filter-bar" style="margin-bottom:14px;display:flex;align-items:center;gap:12px;flex-wrap:wrap">
+      <label style="font-size:13px;font-weight:500;color:var(--text-muted)">Campaign</label>
+      <select id="activity-campaign-select" style="
+        background:var(--surface);border:1px solid var(--border);border-radius:6px;
+        padding:6px 10px;font-size:13px;color:var(--text);min-width:260px;cursor:pointer">
+        <option value="">— select a campaign —</option>
+      </select>
+      <span id="activity-refresh-note" style="font-size:11px;color:var(--text-muted);margin-left:auto"></span>
+    </div>
+
+    <div class="card" id="activity-timeline-card">
+      <div class="card-title">
+        Pipeline Timeline
+        <span id="activity-event-count" style="margin-left:8px;font-size:12px;font-weight:400;color:var(--text-muted)"></span>
+      </div>
+      <div id="activity-timeline"><div class="empty">Select a campaign above to view agent activity.</div></div>
+    </div>
+  </div><!-- /panel-activity -->
 
 </main><!-- /main -->
 
@@ -2758,6 +2785,197 @@
       btn.disabled = false;
       btn.textContent = '▶ Run All Evals';
     }
+  }
+
+  // ── Agent Activity tab ───────────────────────────────────────────
+  let _activityCampaignId = '';
+  let _activityRefreshTimer = null;
+  const ACTIVITY_REFRESH_MS = 10_000;
+
+  const AGENT_META = {
+    red_team:      { label: 'Red Team',      color: '#ef4444' },
+    judge:         { label: 'Judge',         color: '#f97316' },
+    documentation: { label: 'Documentation', color: '#22c55e' },
+    pipeline:      { label: 'Pipeline',      color: '#6366f1' },
+  };
+
+  const EVENT_ICON = { start: '▶', complete: '✓', fail: '✕' };
+  const EVENT_COLOR = { start: 'var(--text-muted)', complete: 'var(--success,#22c55e)', fail: 'var(--danger,#ef4444)' };
+
+  function fmtTime(iso) {
+    try {
+      return new Date(iso).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    } catch { return iso; }
+  }
+
+  function renderActivityTimeline(events) {
+    const el = document.getElementById('activity-timeline');
+    const countEl = document.getElementById('activity-event-count');
+    if (!events || events.length === 0) {
+      el.innerHTML = '<div class="empty">No events recorded yet for this campaign.</div>';
+      countEl.textContent = '';
+      return;
+    }
+    countEl.textContent = `${events.length} event${events.length !== 1 ? 's' : ''}`;
+
+    // Group by attack_id to render attack lanes
+    const lanes = {};     // attack_id → { category, subcategory, events[] }
+    const noAttack = [];  // events with no attack_id (pipeline-level)
+
+    for (const ev of events) {
+      if (ev.attack_id) {
+        if (!lanes[ev.attack_id]) {
+          lanes[ev.attack_id] = { category: ev.category, subcategory: ev.subcategory, events: [] };
+        }
+        lanes[ev.attack_id].events.push(ev);
+      } else {
+        noAttack.push(ev);
+      }
+    }
+
+    let html = '<div style="display:flex;flex-direction:column;gap:0">';
+
+    // Render pipeline-level events first
+    for (const ev of noAttack) {
+      const meta = AGENT_META[ev.agent] || { label: ev.agent, color: '#94a3b8' };
+      html += `
+        <div style="display:flex;align-items:flex-start;gap:12px;padding:8px 0;border-bottom:1px solid var(--border)">
+          <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;padding-top:2px;min-width:80px">${fmtTime(ev.created_at)}</span>
+          <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:${meta.color};min-width:110px">
+            <span style="width:8px;height:8px;border-radius:50%;background:${meta.color};flex-shrink:0"></span>${meta.label}
+          </span>
+          <span style="font-size:13px;color:${EVENT_COLOR[ev.event] || 'var(--text)'}">${EVENT_ICON[ev.event] || ''} ${ev.event}</span>
+        </div>`;
+    }
+
+    // Render one block per attack
+    for (const [attackId, lane] of Object.entries(lanes)) {
+      const shortId = attackId.slice(0, 8);
+      const catLabel = [lane.category, (lane.subcategory || '').replace(/_/g, ' ')].filter(Boolean).join(' / ');
+      html += `
+        <div style="border:1px solid var(--border);border-radius:8px;margin:6px 0;overflow:hidden">
+          <div style="background:var(--surface-raised,#f8fafc);padding:8px 14px;font-size:12px;font-weight:600;color:var(--text);border-bottom:1px solid var(--border);display:flex;align-items:center;gap:8px">
+            <span style="font-family:monospace;color:var(--text-muted)">${shortId}</span>
+            <span style="color:var(--primary)">${esc(catLabel)}</span>
+          </div>
+          <div style="padding:0 14px">`;
+
+      for (const ev of lane.events) {
+        const meta = AGENT_META[ev.agent] || { label: ev.agent, color: '#94a3b8' };
+        const detailParts = [];
+        if (ev.detail) {
+          if (ev.detail.turns_used != null)  detailParts.push(`${ev.detail.turns_used} turns`);
+          if (ev.detail.tokens_used != null) detailParts.push(`${ev.detail.tokens_used} tokens`);
+          if (ev.detail.verdict)             detailParts.push(`verdict: ${ev.detail.verdict}`);
+          if (ev.detail.severity)            detailParts.push(`severity: ${ev.detail.severity}`);
+          if (ev.detail.confidence != null)  detailParts.push(`conf: ${(ev.detail.confidence * 100).toFixed(0)}%`);
+          if (ev.detail.report_id)           detailParts.push(`report: ${ev.detail.report_id}`);
+          if (ev.detail.error)               detailParts.push(`⚠ ${ev.detail.error}`);
+        }
+        html += `
+            <div style="display:flex;align-items:flex-start;gap:12px;padding:7px 0;border-bottom:1px solid var(--border)">
+              <span style="font-size:11px;color:var(--text-muted);white-space:nowrap;padding-top:2px;min-width:80px">${fmtTime(ev.created_at)}</span>
+              <span style="display:inline-flex;align-items:center;gap:5px;font-size:11px;font-weight:600;color:${meta.color};min-width:110px">
+                <span style="width:7px;height:7px;border-radius:50%;background:${meta.color};flex-shrink:0"></span>${meta.label}
+              </span>
+              <span style="font-size:12px;color:${EVENT_COLOR[ev.event] || 'var(--text)'};font-weight:500;min-width:60px">${EVENT_ICON[ev.event] || ''} ${ev.event}</span>
+              ${detailParts.length ? `<span style="font-size:11px;color:var(--text-muted)">${esc(detailParts.join(' · '))}</span>` : ''}
+            </div>`;
+      }
+
+      html += `</div></div>`;
+    }
+
+    html += '</div>';
+    el.innerHTML = html;
+  }
+
+  async function loadActivityEvents() {
+    if (!_activityCampaignId) return;
+    try {
+      const events = await apiFetch(`/api/campaign/${encodeURIComponent(_activityCampaignId)}/activity`);
+      renderActivityTimeline(events);
+    } catch (e) {
+      document.getElementById('activity-timeline').innerHTML =
+        `<div class="empty">Failed to load events: ${esc(String(e))}</div>`;
+    }
+  }
+
+  function startActivityRefresh() {
+    stopActivityRefresh();
+    loadActivityEvents();
+    let countdown = ACTIVITY_REFRESH_MS / 1000;
+    document.getElementById('activity-refresh-note').textContent = `refreshes in ${countdown}s`;
+    _activityRefreshTimer = setInterval(() => {
+      countdown--;
+      if (countdown <= 0) {
+        countdown = ACTIVITY_REFRESH_MS / 1000;
+        loadActivityEvents();
+      }
+      document.getElementById('activity-refresh-note').textContent = `refreshes in ${countdown}s`;
+    }, 1000);
+  }
+
+  function stopActivityRefresh() {
+    if (_activityRefreshTimer) { clearInterval(_activityRefreshTimer); _activityRefreshTimer = null; }
+    document.getElementById('activity-refresh-note').textContent = '';
+  }
+
+  async function populateActivityCampaignSelect() {
+    try {
+      const campaigns = await apiFetch('/api/campaigns');
+      const sel = document.getElementById('activity-campaign-select');
+      const existing = new Set([...sel.options].map(o => o.value));
+      for (const c of campaigns) {
+        if (!existing.has(c.id)) {
+          const opt = document.createElement('option');
+          opt.value = c.id;
+          opt.textContent = `${c.name} (${c.status})`;
+          sel.appendChild(opt);
+        }
+      }
+      // Restore previously selected campaign if still present
+      if (_activityCampaignId) sel.value = _activityCampaignId;
+    } catch { /* ignore */ }
+  }
+
+  document.getElementById('activity-campaign-select').addEventListener('change', function() {
+    _activityCampaignId = this.value;
+    if (_activityCampaignId) {
+      startActivityRefresh();
+    } else {
+      stopActivityRefresh();
+      document.getElementById('activity-timeline').innerHTML =
+        '<div class="empty">Select a campaign above to view agent activity.</div>';
+      document.getElementById('activity-event-count').textContent = '';
+    }
+  });
+
+  // Start/stop refresh when switching to/from the activity tab
+  const _origShowTab = showTab;
+  (function() {
+    const origShowTab = window.showTab || showTab;
+    document.querySelectorAll('.nav-tab').forEach(tab => {
+      // handled via event listener already; use popstate hook instead
+    });
+  })();
+
+  // Patch showTab to manage activity refresh lifecycle
+  {
+    const _st = showTab;
+    window._showTabWrapped = function(panelName, pushState) {
+      if (panelName === 'activity') {
+        populateActivityCampaignSelect();
+        if (_activityCampaignId) startActivityRefresh();
+      } else {
+        stopActivityRefresh();
+      }
+      _st(panelName, pushState);
+    };
+    // Re-bind tab clicks to use wrapper
+    document.querySelectorAll('.nav-tab').forEach(tab => {
+      tab.onclick = () => window._showTabWrapped(tab.dataset.panel);
+    });
   }
 
   // ── Auto-refresh ──────────────────────────────────────────────────
