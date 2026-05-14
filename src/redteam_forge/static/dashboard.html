@@ -2794,6 +2794,31 @@
               loadEvalData();
             }
           }
+          if (msg.paused) {
+            status.innerHTML = `
+              <span style="color:var(--high);font-weight:600">
+                ⚠ Paused: ${esc(msg.reason)}
+              </span>
+              <span style="font-size:12px;color:var(--text-muted);margin-left:12px">
+                ${msg.completed}/${msg.total} completed
+              </span>
+              <button onclick="resumeCampaign('${esc(msg.campaign_name)}')"
+                      style="margin-left:16px;padding:6px 14px;border-radius:7px;border:none;
+                             background:var(--primary);color:#fff;font-size:12px;font-weight:600;
+                             cursor:pointer">
+                ▶ Resume Campaign
+              </button>`;
+            // Update tracker — mark remaining as skipped
+            if (window._attackTracker) {
+              window._attackTracker.forEach(a => {
+                if (a.status === 'running' || a.status === 'pending') {
+                  a.status = 'skipped'; a.verdict = 'skipped';
+                }
+              });
+              _renderAttackTracker(resultsDiv);
+            }
+            renderCampaigns();
+          }
           if (msg.cancelled) {
             status.innerHTML = `<span style="color:var(--text-muted);font-weight:600">Campaign cancelled</span>`;
             // Update tracker — mark remaining as cancelled
@@ -2829,6 +2854,20 @@
     btn.textContent = '▶ Start Campaign';
     btn.style.background = '';
     btn.onclick = launchCampaign;
+  }
+
+  async function resumeCampaign(campaignId) {
+    try {
+      const res = await apiFetch(`/api/campaign/${encodeURIComponent(campaignId)}/resume`, {
+        method: 'POST',
+      });
+      if (res.resumed) {
+        alert(`Campaign resumed — ${res.requeued_attacks} attacks re-queued`);
+        location.reload();
+      }
+    } catch (e) {
+      alert('Failed to resume campaign: ' + e.message);
+    }
   }
 
   async function viewCampaignResults(campaignName) {

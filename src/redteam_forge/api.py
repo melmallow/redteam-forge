@@ -1313,7 +1313,7 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
             else:
                 verdicts = []
 
-            _TERMINAL = {"judged", "complete", "pending_review", "error_attack", "error_judge", "error_doc"}
+            _TERMINAL = {"judged", "complete", "pending_review", "error_attack", "error_judge", "error_doc", "skipped"}
             completed = 0
             for v in verdicts:
                 # Skip results from previous campaign runs with the same name
