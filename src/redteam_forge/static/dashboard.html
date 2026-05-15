@@ -648,6 +648,7 @@
     .agent-status { font-size: 12px; font-weight: 500; }
     .agent-status.idle    { color: var(--text-muted); }
     #campaign-view-link[data-ready="false"]:hover #campaign-view-tip { display:inline-block !important; }
+    #campaign-vulns-link[data-ready="false"]:hover #campaign-vulns-tip { display:inline-block !important; }
     .agent-status.running { color: var(--primary); }
 
     @media (max-width: 900px) {
@@ -1014,9 +1015,13 @@
             </span>
           </a>
           <a id="campaign-vulns-link" href="#vulns" data-ready="false" data-campaign=""
-             style="font-size:13px;font-weight:600;color:var(--text-muted);text-decoration:none;opacity:0.5;cursor:default;margin-left:18px"
+             style="font-size:13px;font-weight:600;color:var(--text-muted);text-decoration:none;opacity:0.5;cursor:default;margin-left:18px;position:relative"
              onclick="event.preventDefault(); if (this.dataset.ready === 'true') viewCampaignResults(this.dataset.campaign)">
             View Vulnerability Reports →
+            <span id="campaign-vulns-tip" style="display:none;position:absolute;left:0;bottom:100%;margin-bottom:6px;
+              background:#334155;color:#fff;font-size:11px;font-weight:400;padding:3px 8px;border-radius:4px;white-space:nowrap">
+              Reports not ready yet
+            </span>
           </a>
         </div>
       </div>
@@ -2270,10 +2275,14 @@
     }
 
     // ── Badge ────────────────────────────────────────────────────────
-    const anyFail = runs.some(r => r.status === 'failed' || (r.total && r.passed < r.total));
-    if (anyFail) {
+    const anyRegression = runs.some(r => r.total && r.passed < r.total);
+    const anyNotPassed = runs.some(r => r.status !== 'passed' && !(r.total && r.passed === r.total));
+    if (anyRegression) {
       badge.textContent = '⚠ Regression detected';
       badge.style.background = '#fee2e2'; badge.style.color = '#991b1b';
+    } else if (anyNotPassed) {
+      badge.textContent = '⚠ Run errors detected';
+      badge.style.background = '#fef3c7'; badge.style.color = '#92400e';
     } else {
       badge.textContent = `✓ No regressions in ${runs.length} run${runs.length === 1 ? '' : 's'}`;
       badge.style.background = '#dcfce7'; badge.style.color = '#166534';
@@ -2285,7 +2294,7 @@
     const xs = sparkRuns.map((_, i) => sparkRuns.length === 1
       ? W / 2
       : pad + i * (W - pad * 2) / (sparkRuns.length - 1));
-    const pcts = sparkRuns.map(r => r.total ? r.passed / r.total : 1);
+    const pcts = sparkRuns.map(r => r.total ? r.passed / r.total : (r.status === 'passed' ? 1 : 0));
     const ys = pcts.map(p => H - pad - p * (H - pad * 2));
     const linePoints = xs.map((x, i) => `${x},${ys[i]}`).join(' ');
     const dotColor = p => p === 1 ? 'var(--pass)' : p >= 0.5 ? 'var(--partial)' : 'var(--fail)';
@@ -2901,6 +2910,14 @@
         if (pendingCount === 0) {
           allDone = true;
           status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — all verdicts in</span>`;
+          // Activate vulns link now that documentation agent has written reports
+          const vl = document.getElementById('campaign-vulns-link');
+          vl.dataset.campaign = name;
+          vl.dataset.ready = 'true';
+          vl.style.color = 'var(--primary)';
+          vl.style.opacity = '1';
+          vl.style.textDecoration = 'underline';
+          vl.style.cursor = 'pointer';
           loadEvalData();
           renderCampaigns();
         } else {
@@ -3043,13 +3060,6 @@
               viewLink.style.opacity = '1';
               viewLink.style.textDecoration = 'underline';
               viewLink.style.cursor = 'pointer';
-              const vulnsLink = document.getElementById('campaign-vulns-link');
-              vulnsLink.dataset.campaign = name;
-              vulnsLink.dataset.ready = 'true';
-              vulnsLink.style.color = 'var(--primary)';
-              vulnsLink.style.opacity = '1';
-              vulnsLink.style.textDecoration = 'underline';
-              vulnsLink.style.cursor = 'pointer';
               loadEvalData();
             }
           }
