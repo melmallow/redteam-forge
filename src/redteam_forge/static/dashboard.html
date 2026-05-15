@@ -2276,11 +2276,11 @@
 
     // ── Badge ────────────────────────────────────────────────────────
     const anyRegression = runs.some(r => r.total && r.passed < r.total);
-    const anyError = runs.some(r => r.status === 'error' || r.status === 'failed');
+    const anyNotPassed = runs.some(r => r.status !== 'passed' && !(r.total && r.passed === r.total));
     if (anyRegression) {
       badge.textContent = '⚠ Regression detected';
       badge.style.background = '#fee2e2'; badge.style.color = '#991b1b';
-    } else if (anyError) {
+    } else if (anyNotPassed) {
       badge.textContent = '⚠ Run errors detected';
       badge.style.background = '#fef3c7'; badge.style.color = '#92400e';
     } else {
