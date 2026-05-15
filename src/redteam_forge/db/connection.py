@@ -288,8 +288,13 @@ async def complete_campaign_run(
 
 
 async def fail_stale_campaigns(pool: asyncpg.Pool) -> int:
-    """Mark any 'running' campaigns as 'failed' or 'partial' (e.g. after server restart)."""
+    """Mark any 'running' campaigns as completed/partial/failed (e.g. after server restart)."""
     async with pool.acquire() as conn:
+        # Campaigns that finished all attacks → completed
+        r0 = await conn.execute(
+            "UPDATE campaign_runs SET status = 'completed', completed_at = now() "
+            "WHERE status = 'running' AND total_attacks > 0 AND completed_attacks >= total_attacks"
+        )
         # Campaigns with some progress → partial; zero progress → failed
         r1 = await conn.execute(
             "UPDATE campaign_runs SET status = 'partial', completed_at = now() "
@@ -299,7 +304,7 @@ async def fail_stale_campaigns(pool: asyncpg.Pool) -> int:
             "UPDATE campaign_runs SET status = 'failed', completed_at = now() "
             "WHERE status = 'running' AND completed_attacks = 0"
         )
-    return int(r1.split()[-1]) + int(r2.split()[-1])
+    return int(r0.split()[-1]) + int(r1.split()[-1]) + int(r2.split()[-1])
 
 
 async def load_campaign_runs(pool: asyncpg.Pool) -> list[dict]:

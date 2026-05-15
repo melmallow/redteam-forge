@@ -26,6 +26,7 @@ from redteam_forge.agents.judge import JudgeAgent
 from redteam_forge.agents.red_team import RedTeamAgent
 from redteam_forge.db.connection import (
     claim_next,
+    complete_campaign_run,
     insert_pipeline_event,
     pause_campaign,
     skip_pending_attacks,
@@ -160,7 +161,11 @@ _TERMINAL_STATUSES = ("judged", "complete", "pending_review", "skipped")
 
 
 async def _update_progress(pool, campaign_id: str) -> None:
-    """Count terminal-state attacks and update the campaign progress counter."""
+    """Count terminal-state attacks and update the campaign progress counter.
+
+    Also marks the campaign as completed if all attacks have reached a terminal state,
+    so completion doesn't depend on the browser SSE stream staying connected.
+    """
     try:
         async with pool.acquire() as conn:
             count = await conn.fetchval(
@@ -169,6 +174,19 @@ async def _update_progress(pool, campaign_id: str) -> None:
                 list(_TERMINAL_STATUSES),
             )
         await update_campaign_progress(pool, campaign_id, count)
+
+        # Check if campaign is fully done
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT status, total_attacks FROM campaign_runs WHERE id = $1",
+                campaign_id,
+            )
+        if row and row["status"] == "running" and row["total_attacks"] and count >= row["total_attacks"]:
+            await complete_campaign_run(pool, campaign_id, {
+                "total_attacks": row["total_attacks"],
+                "completed": count,
+            })
+            logger.info("Campaign %s auto-completed (%d/%d attacks done)", campaign_id, count, row["total_attacks"])
     except Exception:
         logger.debug("Failed to update campaign progress for %s", campaign_id, exc_info=True)
 
