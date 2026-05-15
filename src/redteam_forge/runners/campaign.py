@@ -9,6 +9,7 @@ from pathlib import Path
 import yaml
 
 from redteam_forge.adapters.base import TargetAdapter
+from redteam_forge.report_writer import write_report_markdown
 from redteam_forge.agents.docs import DocumentationAgent
 from redteam_forge.agents.judge import JudgeAgent
 from redteam_forge.agents.red_team import RedTeamAgent
@@ -175,44 +176,21 @@ class CampaignRunner:
     def _write_vuln_report(self, report: VulnReport) -> None:
         """Write a vulnerability report as a markdown file to ./reports/."""
         reports_dir = self._evals_dir.parent / "reports"
-        reports_dir.mkdir(parents=True, exist_ok=True)
-
-        filename = f"{report.report_id}.md"
-        filepath = reports_dir / filename
-
-        lines = [
-            f"# {report.title}",
-            "",
-            f"**ID:** {report.report_id}  ",
-            f"**Severity:** {report.severity.value.upper()}  ",
-            f"**OWASP:** {report.owasp_id}  ",
-            f"**MITRE:** {report.mitre_id or 'N/A'}  ",
-            f"**CVSS:** {report.cvss_vector or 'N/A'}  ",
-            f"**Status:** {report.status.value}  ",
-            "",
-            "## Description",
-            "",
-            report.description,
-            "",
-            "## Reproduction Steps",
-            "",
-        ]
-        for step in report.repro_steps:
-            lines += [
-                f"**Step {step.step}**",
-                f"- Action: {step.action}",
-                f"- Expected: {step.expected}",
-                f"- Actual: {step.actual}",
-                "",
-            ]
-        lines += [
-            "## Remediation",
-            "",
-            report.remediation,
-        ]
-
-        filepath.write_text("\n".join(lines))
-        logger.info("Wrote vulnerability report: %s", filepath)
+        write_report_markdown({
+            "report_id": report.report_id,
+            "title": report.title,
+            "severity": report.severity.value,
+            "owasp_id": report.owasp_id,
+            "mitre_id": report.mitre_id,
+            "cvss_vector": report.cvss_vector,
+            "status": report.status.value,
+            "requires_approval": getattr(report, "_requires_approval", False),
+            "description": report.description,
+            "observed_behavior": getattr(report, "_observed_behavior", ""),
+            "expected_behavior": getattr(report, "_expected_behavior", ""),
+            "repro_steps": [s.model_dump() for s in report.repro_steps],
+            "remediation": report.remediation,
+        }, reports_dir=reports_dir)
 
     def _summarize(self, results: list[AttackResult]) -> dict:
         """Return a summary dict with total_attacks and by_category breakdown."""
