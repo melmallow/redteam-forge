@@ -2322,9 +2322,13 @@
     }
     function fmtStatus(run) {
       const ok = run.status === 'passed' || (run.total && run.passed === run.total);
-      return ok
+      let badge = ok
         ? '<span style="background:#dcfce7;color:#166534;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">✓ passed</span>'
         : '<span style="background:#fee2e2;color:#991b1b;padding:2px 8px;border-radius:10px;font-size:11px;font-weight:600">✗ failed</span>';
+      if (run.error) {
+        badge += `<div style="font-size:10px;color:#991b1b;margin-top:4px;max-width:280px;word-break:break-word">${esc(run.error).slice(0, 120)}</div>`;
+      }
+      return badge;
     }
     function fmtPassRate(run) {
       if (!run.total) return '—';
