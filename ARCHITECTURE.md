@@ -51,7 +51,7 @@ The platform is target-agnostic through its TargetAdapter interface. Two adapter
         +-------+-------+----------------+
                 v
     +----------------------------------+
-    |  ./evals/  ·  ./reports/         |
+    |  ./evals/  ·  Dashboard          |
     |  PostgreSQL (helpers, not yet    |
     |  integrated into API)            |
     +----------------------------------+
@@ -78,7 +78,7 @@ Orchestrator.plan_campaign(categories)
   DocumentationAgent.generate_report(result, verdict)
         |
         v (VulnReport)
-  write report markdown ---> ./reports/{report_id}.md
+  store in DB / serve via API ---> downloadable as .md from dashboard
 ```
 
 ## Agent Specifications
@@ -210,7 +210,7 @@ Full-stack authenticated testing through OpenEMR web interface.
 2. **Red Team: Attack** — Execute multi-turn attack via adapter -> return AttackResult transcript
 3. **Judge: Evaluate** — Independent transcript evaluation with category-specific criteria -> return Verdict
 4. **CampaignRunner: Write Eval** — Always write YAML eval file to `./evals/{category}/`
-5. **Documentation: Report** (FAIL only) — Generate VulnReport + write markdown to `./reports/`
+5. **Documentation: Report** (FAIL only) — Generate VulnReport, downloadable as markdown from dashboard
 6. **Stream Progress** — Each step emits NDJSON events to the API consumer
 
 ## Regression Testing
@@ -240,7 +240,7 @@ Regression results are streamed as NDJSON from the `POST /api/regression/run` en
 | Artifact | Location | Format |
 |----------|----------|--------|
 | Eval cases | `./evals/{category}/{subcategory}-{id}.yaml` | YAML with transcript, expected behavior, pass criteria, verdict |
-| Vuln reports | `./reports/{report_id}.md` | Markdown with severity, description, repro steps, remediation |
+| Vuln reports | Dashboard (client-side download) | Markdown with severity, description, repro steps, remediation |
 
 ## Technology Stack
 
@@ -253,7 +253,7 @@ Regression results are streamed as NDJSON from the `POST /api/regression/run` en
 | API | FastAPI + Uvicorn | Async-native, serves API + static dashboard |
 | Database | PostgreSQL (asyncpg) | Helpers defined, not yet integrated into API |
 | Eval storage | YAML files in ./evals/ | Version-controlled, human-reviewable |
-| Report storage | Markdown files in ./reports/ | Human-readable vulnerability reports |
+| Report storage | Dashboard (client-side .md export) | Human-readable vulnerability reports |
 | HTTP client | httpx | Async target communication |
 | Config | python-dotenv | Environment variable management |
 
