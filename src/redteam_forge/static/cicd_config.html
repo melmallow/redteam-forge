@@ -956,12 +956,12 @@
         const pct  = r.total > 0 ? Math.round((r.passed / r.total) * 100) : 0;
         const fillClass = pct === 100 ? '' : pct > 0 ? 'partial' : 'zero';
         const statusIcon = { passed: '✓', failed: '✗', running: '⟳', error: '⚠' }[r.status] || '?';
-        const triggerIcon = r.triggered_by === 'manual' ? '👤' : '🕑';
+        const triggerIcon = r.triggered_by === 'gitlab_mr' ? '🦊' : r.triggered_by === 'manual' ? '👤' : '🕑';
         const isRunning = r.status === 'running';
         return `
           <tr>
             <td>${fmtDate(r.triggered_at)}</td>
-            <td><span class="trigger-badge">${triggerIcon} ${r.triggered_by}</span></td>
+            <td><span class="trigger-badge">${triggerIcon} ${r.triggered_by}${r.source_branch ? ' · ' + r.source_branch : ''}</span></td>
             <td>
               <span class="run-status ${r.status}">
                 ${isRunning ? '<span class="spin">⟳</span>' : statusIcon} ${r.status}
