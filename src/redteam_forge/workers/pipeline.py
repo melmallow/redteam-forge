@@ -73,9 +73,12 @@ async def process_attack(row: dict, red_team: RedTeamAgent, adapter, pool) -> No
         result_data["_usage"] = dict(attack_usage)
 
         await update_eval_status(pool, row_id, "pending_judge", result_data)
+        rt_usage = attack_usage.get("red_team", {}) if isinstance(attack_usage, dict) else {}
         await insert_pipeline_event(pool, campaign_id, "red_team", "complete",
                                     attack_id=row_id, category=category, subcategory=subcategory,
-                                    detail={"turns_used": result.turns_used, "tokens_used": result.tokens_used})
+                                    detail={"turns_used": result.turns_used, "tokens_used": result.tokens_used,
+                                            "usd": rt_usage.get("usd", 0.0),
+                                            "model": str(getattr(red_team, 'model_name', '') or '')})
         print(f"[pipeline] Attack DONE {category}/{subcategory} ({row_id[:8]}) → pending_judge")
     except Exception as exc:
         print(f"[pipeline] Attack FAIL {category}/{subcategory} ({row_id[:8]}): {exc}")
@@ -130,7 +133,9 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
         await insert_pipeline_event(pool, campaign_id, "judge", "complete",
                                     attack_id=row_id, category=category, subcategory=subcategory,
                                     detail={"verdict": verdict.result.value, "severity": verdict.severity.value,
-                                            "confidence": verdict.confidence, "next_status": next_status})
+                                            "confidence": verdict.confidence, "next_status": next_status,
+                                            "usd": judge_usage.get("usd", 0.0),
+                                            "model": str(getattr(judge, 'model_name', '') or '')})
         logger.info("Judge verdict for %s: %s → %s", row_id, verdict.result.value, next_status)
 
         # --- Circuit breaker check ---
@@ -153,13 +158,14 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
                 )
         except Exception:
             logger.exception("Circuit breaker check failed for %s (verdict saved OK)", row_id)
-    except Exception:
+    except Exception as exc:
         logger.exception("Judge failed for %s", row_id)
+        error_msg = f"judge evaluation failed: {exc}"
         await insert_pipeline_event(pool, campaign_id, "judge", "fail",
                                     attack_id=row_id, category=category, subcategory=subcategory,
-                                    detail={"error": "judge evaluation failed"})
+                                    detail={"error": error_msg})
         error_data = dict(data)
-        error_data["error"] = "judge evaluation failed"
+        error_data["error"] = error_msg
         await update_eval_status(pool, row_id, "error_judge", error_data)
 
 
