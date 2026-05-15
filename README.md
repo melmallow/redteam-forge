@@ -6,6 +6,7 @@ First target: OpenEMR Clinical Co-Pilot.
 **Live Deployments:**
 - **Target (OpenEMR Co-Pilot):** https://openemr-production-f23e.up.railway.app/
 - **RedTeam Forge Platform:** https://redteam-forge-production.up.railway.app/
+  - Username: `admin` / Password: `Goredteam123!`
 
 ## Quick Start
 
