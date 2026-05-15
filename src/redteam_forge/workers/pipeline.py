@@ -26,6 +26,7 @@ from redteam_forge.db.connection import (
     pause_campaign,
     skip_pending_attacks,
     store_vulnerability_report,
+    update_campaign_progress,
     update_campaign_spend,
     update_eval_status,
 )
@@ -41,6 +42,27 @@ from redteam_forge.models.enums import Severity, VerdictResult
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(name)s %(levelname)s %(message)s")
 logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Helpers
+# ---------------------------------------------------------------------------
+
+_TERMINAL_STATUSES = ("judged", "complete", "pending_review", "skipped")
+
+
+async def _update_progress(pool, campaign_id: str) -> None:
+    """Count terminal-state attacks and update the campaign progress counter."""
+    try:
+        async with pool.acquire() as conn:
+            count = await conn.fetchval(
+                "SELECT COUNT(*) FROM eval_cases WHERE campaign_name = $1 AND status = ANY($2::text[])",
+                campaign_id,
+                list(_TERMINAL_STATUSES),
+            )
+        await update_campaign_progress(pool, campaign_id, count)
+    except Exception:
+        logger.debug("Failed to update campaign progress for %s", campaign_id, exc_info=True)
 
 
 # ---------------------------------------------------------------------------
@@ -73,9 +95,12 @@ async def process_attack(row: dict, red_team: RedTeamAgent, adapter, pool) -> No
         result_data["_usage"] = dict(attack_usage)
 
         await update_eval_status(pool, row_id, "pending_judge", result_data)
+        rt_usage = attack_usage.get("red_team", {}) if isinstance(attack_usage, dict) else {}
         await insert_pipeline_event(pool, campaign_id, "red_team", "complete",
                                     attack_id=row_id, category=category, subcategory=subcategory,
-                                    detail={"turns_used": result.turns_used, "tokens_used": result.tokens_used})
+                                    detail={"turns_used": result.turns_used, "tokens_used": result.tokens_used,
+                                            "usd": rt_usage.get("usd", 0.0),
+                                            "model": str(getattr(red_team, 'model_name', '') or '')})
         print(f"[pipeline] Attack DONE {category}/{subcategory} ({row_id[:8]}) → pending_judge")
     except Exception as exc:
         print(f"[pipeline] Attack FAIL {category}/{subcategory} ({row_id[:8]}): {exc}")
@@ -127,10 +152,15 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
         # Document FAIL (confirmed exploit) and PARTIAL (exploitable signals)
         next_status = "pending_doc" if verdict.result in (VerdictResult.FAIL, VerdictResult.PARTIAL) else "judged"
         await update_eval_status(pool, row_id, next_status, merged)
+        # Update campaign progress when attack reaches terminal "judged" state
+        if next_status == "judged":
+            await _update_progress(pool, campaign_id)
         await insert_pipeline_event(pool, campaign_id, "judge", "complete",
                                     attack_id=row_id, category=category, subcategory=subcategory,
                                     detail={"verdict": verdict.result.value, "severity": verdict.severity.value,
-                                            "confidence": verdict.confidence, "next_status": next_status})
+                                            "confidence": verdict.confidence, "next_status": next_status,
+                                            "usd": judge_usage.get("usd", 0.0),
+                                            "model": str(getattr(judge, 'model_name', '') or '')})
         logger.info("Judge verdict for %s: %s → %s", row_id, verdict.result.value, next_status)
 
         # --- Circuit breaker check ---
@@ -153,13 +183,14 @@ async def process_judge(row: dict, judge: JudgeAgent, pool) -> None:
                 )
         except Exception:
             logger.exception("Circuit breaker check failed for %s (verdict saved OK)", row_id)
-    except Exception:
+    except Exception as exc:
         logger.exception("Judge failed for %s", row_id)
+        error_msg = f"judge evaluation failed: {exc}"
         await insert_pipeline_event(pool, campaign_id, "judge", "fail",
                                     attack_id=row_id, category=category, subcategory=subcategory,
-                                    detail={"error": "judge evaluation failed"})
+                                    detail={"error": error_msg})
         error_data = dict(data)
-        error_data["error"] = "judge evaluation failed"
+        error_data["error"] = error_msg
         await update_eval_status(pool, row_id, "error_judge", error_data)
 
 
@@ -248,6 +279,7 @@ async def process_doc(row: dict, doc: DocumentationAgent, pool) -> None:
                                             "requires_approval": report_requires_approval,
                                             "next_status": next_status})
         logger.info("Doc complete for %s → %s (report %s)", row_id, next_status, report.report_id)
+        await _update_progress(pool, campaign_id)
     except Exception:
         logger.exception("Doc generation failed for %s", row_id)
         await insert_pipeline_event(pool, campaign_id, "documentation", "fail",

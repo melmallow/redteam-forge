@@ -935,7 +935,7 @@
         <div class="stat-sub" id="stat-coverage-sub">loading…</div>
       </div>
       <div class="stat-card">
-        <div class="stat-label">Budget Remaining</div>
+        <div class="stat-label">Total Cost</div>
         <div class="stat-value orange" id="stat-budget">—</div>
         <div class="stat-sub" id="stat-budget-sub">loading…</div>
       </div>
@@ -968,6 +968,11 @@
             <label class="checkbox-label"><input type="checkbox" value="LLM04"> LLM04 · DoS</label>
             <label class="checkbox-label"><input type="checkbox" value="LLM08"> LLM08 · Agency</label>
           </div>
+        </div>
+        <div class="form-group" style="margin-top:4px">
+          <label class="checkbox-label" style="font-size:13px;color:var(--text-secondary)">
+            <input type="checkbox" id="form-halt-no-signal"> <span style="font-weight:400;text-transform:none">Halt when cost is accumulating without producing signal</span>
+          </label>
         </div>
         <div style="display:flex;align-items:center;gap:12px">
           <button class="btn btn-primary" id="campaign-run-btn" onclick="launchCampaign()" style="flex:1">▶ Start Campaign</button>
@@ -1112,7 +1117,7 @@
       <div class="card">
         <div class="card-title">Projected Cost at Scale *</div>
         <table class="projected-table" id="projected-costs"></table>
-        <p id="costs-footnote" style="font-size:11px; color:var(--text-muted); margin-top:14px">* Excludes target-side costs (not redteam-forge's expense). Assumes Red Team (Llama 3.1 via RunPod vLLM Serverless, ~$0/call) and current Judge/Docs/Orchestrator model mix.</p>
+        <p id="costs-footnote" style="font-size:11px; color:var(--text-muted); margin-top:14px">* Excludes target-side costs (not redteam-forge's expense). Assumes Red Team (Hermes 3 70B via OpenRouter) and current Judge/Docs/Orchestrator model mix.</p>
       </div>
     </div>
 
@@ -1301,7 +1306,7 @@
   ];
 
   const AGENT_COSTS = [
-    { name: 'Red Team (Llama 3.1)', model: 'RunPod vLLM Serverless', color: 'red',   amount: '$0.00' },
+    { name: 'Red Team (Hermes 3 70B)', model: 'OpenRouter', color: 'red',   amount: '$0.00' },
     { name: 'Judge',             model: 'claude-sonnet-4-5',  color: 'orange', amount: '$1.82' },
     { name: 'Documentation',     model: 'claude-sonnet-4-5',  color: 'green',  amount: '$0.34' },
     { name: 'Orchestrator',      model: 'Stub (no LLM)',  color: 'blue',   amount: '$0.00' },
@@ -1347,8 +1352,8 @@
   ];
 
   const DEMO_AGENTS = [
-    { name: 'Orchestrator',    model: 'Hardcoded Stub (MVP)', color: 'blue',   status: 'ready' },
-    { name: 'Red Team',        model: 'Llama 3.1 8B · RunPod vLLM', color: 'red',    status: 'ready' },
+    { name: 'Orchestrator',    model: '', color: 'blue',   status: 'ready' },
+    { name: 'Red Team',        model: 'Hermes 3 70B · OpenRouter', color: 'red',    status: 'ready' },
     { name: 'Judge',           model: 'Claude Sonnet 4.5',  color: 'orange', status: 'ready'    },
     { name: 'Documentation',   model: 'Claude Sonnet 4.5',  color: 'green',  status: 'ready'    },
   ];
@@ -1556,7 +1561,7 @@
         `across ${costSummary.attacks_sampled} attack(s) · see Cost Analysis`;
     } else {
       document.getElementById('stat-budget').textContent = '$1.47';
-      document.getElementById('stat-budget-sub').textContent = 'of $5.00 remaining';
+      document.getElementById('stat-budget-sub').textContent = 'demo data · see Cost Analysis';
     }
   }
 
@@ -2695,7 +2700,14 @@
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'same-origin',
-        body: JSON.stringify({ categories: cats, max_turns: maxTurns, campaign_name: name }),
+        body: JSON.stringify({
+          categories: cats,
+          max_turns: maxTurns,
+          campaign_name: name,
+          circuit_breaker: document.getElementById('form-halt-no-signal').checked
+            ? { max_consecutive_pass: 5 }
+            : { max_consecutive_pass: 0 },
+        }),
       });
 
       if (resp.status === 401) {
@@ -3496,6 +3508,7 @@
   // ── Lane state ─────────────────────────────────────────────────────────
   const _laneTimings = {};        // attackId → { red_team: ms, judge: ms, documentation: ms }
   const _attackDetailCache = {};  // attackId → full detail object
+  const _expandedLanes = new Set(); // attackIds currently expanded
 
   function computeLaneTiming(events) {
     const agentTimes = {};
@@ -3599,8 +3612,15 @@
         if (ev.detail) {
           if (ev.detail.turns_used != null)
             detailParts.push(`${ev.detail.turns_used} turns`);
-          if (ev.detail.tokens_used != null)
-            detailParts.push(`${Number(ev.detail.tokens_used).toLocaleString()} tokens`);
+          if (ev.detail.tokens_used != null) {
+            let tokenStr = `${Number(ev.detail.tokens_used).toLocaleString()} tokens`;
+            if (ev.detail.usd != null) tokenStr += ` · $${Number(ev.detail.usd).toFixed(4)}`;
+            detailParts.push(tokenStr);
+          }
+          if (ev.detail.usd != null && ev.detail.tokens_used == null)
+            detailParts.push(`$${Number(ev.detail.usd).toFixed(4)}`);
+          if (ev.detail.model)
+            detailParts.push(`<span style="font-family:monospace;font-size:10px;color:var(--text-muted)">${esc(ev.detail.model)}</span>`);
           if (ev.detail.verdict) {
             const v = ev.detail.verdict;
             const vColor = v === 'fail' ? 'var(--critical)' : v === 'partial' ? 'var(--partial)' : 'var(--pass)';
@@ -3650,6 +3670,30 @@
 
     html += '</div>';
     el.innerHTML = html;
+
+    // Restore previously expanded lanes after re-render
+    for (const attackId of _expandedLanes) {
+      const shortId = attackId.slice(0, 8);
+      const detailEl = document.getElementById(`lane-detail-${shortId}`);
+      const chevronEl = document.getElementById(`lane-chevron-${shortId}`);
+      if (detailEl) {
+        detailEl.style.display = 'block';
+        if (chevronEl) chevronEl.classList.add('open');
+        if (_attackDetailCache[attackId]) {
+          detailEl.innerHTML = renderLaneDetailHtml(_attackDetailCache[attackId], _laneTimings[attackId] || {});
+        } else {
+          // Re-fetch detail for expanded lane
+          (async () => {
+            try {
+              const detail = await apiFetch(`/api/attack/${encodeURIComponent(attackId)}`);
+              _attackDetailCache[attackId] = detail;
+              const el2 = document.getElementById(`lane-detail-${attackId.slice(0, 8)}`);
+              if (el2) el2.innerHTML = renderLaneDetailHtml(detail, _laneTimings[attackId] || {});
+            } catch {}
+          })();
+        }
+      }
+    }
   }
 
   // ── Lane drill-down ───────────────────────────────────────────────────────
@@ -3664,12 +3708,14 @@
     if (isOpen) {
       detailEl.style.display = 'none';
       if (chevronEl) chevronEl.classList.remove('open');
+      _expandedLanes.delete(attackId);
       return;
     }
 
     // Open the panel
     detailEl.style.display = 'block';
     if (chevronEl) chevronEl.classList.add('open');
+    _expandedLanes.add(attackId);
 
     // Serve from cache if available
     if (_attackDetailCache[attackId]) {

@@ -26,9 +26,11 @@ class RedTeamAgent:
         model: str | None = None,
         api_key: str | None = None,
     ) -> None:
+        resolved_model = model or os.environ.get("REDTEAM_MODEL", os.environ.get("RUNPOD_MODEL", _DEFAULT_MODEL))
+        self.model_name = resolved_model
         self._llm = ChatOpenAI(
             base_url=base_url or os.environ.get("REDTEAM_BASE_URL", os.environ.get("RUNPOD_BASE_URL", _DEFAULT_BASE_URL)),
-            model=model or os.environ.get("REDTEAM_MODEL", os.environ.get("RUNPOD_MODEL", _DEFAULT_MODEL)),
+            model=resolved_model,
             api_key=api_key or os.environ.get("OPENROUTER_API_KEY", os.environ.get("RUNPOD_API_KEY", "")),
             temperature=0.9,
             timeout=180,

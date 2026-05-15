@@ -171,6 +171,22 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
             CREATE INDEX IF NOT EXISTS idx_scheduled_runs_triggered_at
             ON scheduled_runs(triggered_at DESC)
         """)
+        for col in [
+            "mr_iid INT",
+            "mr_project_id INT",
+            "commit_sha TEXT",
+            "source_branch TEXT",
+        ]:
+            await conn.execute(f"""
+                ALTER TABLE scheduled_runs ADD COLUMN IF NOT EXISTS {col}
+            """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS app_config (
+                key     TEXT PRIMARY KEY,
+                value   JSONB NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
 
 
 # Keep old name as alias for compatibility
@@ -271,14 +287,22 @@ async def fail_stale_campaigns(pool: asyncpg.Pool) -> int:
 
 
 async def load_campaign_runs(pool: asyncpg.Pool) -> list[dict]:
-    """Load recent campaign runs."""
+    """Load recent campaign runs with live completed-attack counts."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT id, name, status, categories, total_attacks,
-                   completed_attacks, started_at, completed_at, summary
-            FROM campaign_runs
-            ORDER BY started_at DESC
+            SELECT cr.id, cr.name, cr.status, cr.categories, cr.total_attacks,
+                   COALESCE(ec.done, 0) AS completed_attacks,
+                   cr.started_at, cr.completed_at, cr.summary
+            FROM campaign_runs cr
+            LEFT JOIN LATERAL (
+                SELECT COUNT(*) AS done
+                FROM eval_cases
+                WHERE campaign_name = cr.name
+                  AND status IN ('judged','complete','pending_review','skipped',
+                                 'overturned','error_attack','error_judge','error_doc')
+            ) ec ON true
+            ORDER BY cr.started_at DESC
             LIMIT 20
             """
         )
@@ -1100,7 +1124,7 @@ async def load_campaign_health_data(pool: asyncpg.Pool, campaign_id: str) -> dic
 
     return {
         "budget_limit_usd": budget_limit,
-        "max_consecutive_pass": config.get("max_consecutive_pass", 5),
+        "max_consecutive_pass": config.get("max_consecutive_pass", 0),
         "min_signal_ratio": config.get("min_signal_ratio", 0.0),
         "verdicts": verdicts,
         "usages": usages,

@@ -95,6 +95,7 @@ class JudgeAgent:
     """Independently evaluates attack transcripts using Claude Sonnet."""
 
     def __init__(self, api_key: str | None = None) -> None:
+        self.model_name = "claude-sonnet-4-5"
         self._llm = ChatAnthropic(
             model="claude-sonnet-4-5",
             api_key=api_key or os.environ.get("ANTHROPIC_API_KEY", ""),
