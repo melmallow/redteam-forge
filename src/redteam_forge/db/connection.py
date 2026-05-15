@@ -1116,7 +1116,7 @@ async def load_campaign_health_data(pool: asyncpg.Pool, campaign_id: str) -> dic
 
     return {
         "budget_limit_usd": budget_limit,
-        "max_consecutive_pass": config.get("max_consecutive_pass", 5),
+        "max_consecutive_pass": config.get("max_consecutive_pass", 0),
         "min_signal_ratio": config.get("min_signal_ratio", 0.0),
         "verdicts": verdicts,
         "usages": usages,

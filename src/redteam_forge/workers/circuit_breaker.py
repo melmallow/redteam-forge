@@ -69,7 +69,7 @@ def evaluate_health(
             f"(${total_spent:.2f} spent)"
         )
 
-    if reason is None and consecutive_pass >= max_consecutive_pass:
+    if reason is None and max_consecutive_pass > 0 and consecutive_pass >= max_consecutive_pass:
         reason = (
             f"{consecutive_pass} consecutive tests passed without finding "
             f"vulnerabilities — cost accumulating without signal"
