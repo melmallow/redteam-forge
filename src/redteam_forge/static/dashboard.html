@@ -1529,6 +1529,7 @@
     await populateCostCampaignFilter();
     await loadCostSummary();
     updateStats();
+    reconnectRunningCampaign();
   }
 
   // ── Health check ─────────────────────────────────────────────────
@@ -2866,6 +2867,7 @@
   async function pollVerdicts(campaignName) {
     const resultsDiv = document.getElementById('campaign-results');
     const status = document.getElementById('campaign-status');
+    const btn = document.getElementById('campaign-run-btn');
     let allDone = false;
     let attempts = 0;
     const maxAttempts = 120;
@@ -2916,13 +2918,19 @@
           status.innerHTML = `<span style="color:var(--pass);font-weight:600">✓ Campaign complete — all verdicts in</span>`;
           // Activate vulns link now that documentation agent has written reports
           const vl = document.getElementById('campaign-vulns-link');
-          vl.dataset.campaign = name;
+          vl.dataset.campaign = campaignName;
           vl.dataset.ready = 'true';
           vl.style.color = 'var(--primary)';
           vl.style.opacity = '1';
           vl.style.textDecoration = 'underline';
           vl.style.cursor = 'pointer';
+          // Reset button
+          btn.disabled = false;
+          btn.textContent = '▶ Start Campaign';
+          btn.style.background = '';
+          btn.onclick = launchCampaign;
           loadEvalData();
+          loadVulnReports();
           renderCampaigns();
         } else {
           status.innerHTML = `<span style="color:#7c3aed;font-weight:600">Judging… ${verdicts.length - pendingCount}/${verdicts.length} verdicts</span>`;
@@ -3127,6 +3135,68 @@
     btn.textContent = '▶ Start Campaign';
     btn.style.background = '';
     btn.onclick = launchCampaign;
+  }
+
+  // ── Resume watching a running campaign on page load ────────────────────────
+  async function reconnectRunningCampaign() {
+    let campaigns = [];
+    try { campaigns = await apiFetch('/api/campaigns'); } catch { return; }
+    const running = campaigns.find(c => c.status === 'running');
+    if (!running) return;
+
+    const name = running.name;
+    const total = running.total_attacks || 0;
+    window._campaignName = name;
+
+    const btn = document.getElementById('campaign-run-btn');
+    const status = document.getElementById('campaign-status');
+    const resultsDiv = document.getElementById('campaign-results');
+    const viewResultsWrap = document.getElementById('campaign-view-results');
+    const viewLink = document.getElementById('campaign-view-link');
+    const vulnsLink = document.getElementById('campaign-vulns-link');
+
+    // Fetch current verdicts to rebuild tracker
+    let verdicts = [];
+    try { verdicts = await apiFetch(`/api/campaign/${encodeURIComponent(name)}/verdicts`); } catch { return; }
+    if (!verdicts.length) return;
+
+    // Rebuild attack tracker from verdicts
+    window._attackTracker = verdicts.map((v, i) => {
+      const a = { index: i + 1, category: v.category, subcategory: v.subcategory, status: 'running', verdict: null, turns: 0, error: null };
+      if (v.status === 'pending_attack' || v.status === 'attacking') {
+        a.status = 'running';
+      } else if (v.status === 'pending_judge' || v.status === 'judging') {
+        a.status = 'done'; a.verdict = 'judging';
+      } else if (['pending_doc', 'documenting', 'complete', 'judged', 'pending_review', 'skipped'].includes(v.status)) {
+        a.status = 'done';
+        if (v.verdict) a.verdict = typeof v.verdict === 'object' ? v.verdict.result : v.verdict;
+        if (v.severity) a.severity = v.severity;
+      } else if (v.status && v.status.startsWith('error')) {
+        a.status = 'error'; a.error = v.error || v.evidence || 'Unknown error';
+      }
+      if (v.turns_used) a.turns = v.turns_used;
+      return a;
+    });
+
+    // Update UI
+    _renderAttackTracker(resultsDiv);
+    const done = window._attackTracker.filter(a => a.status === 'done' || a.status === 'error').length;
+    status.innerHTML = `<span style="color:#7c3aed;font-weight:600">Reconnected — ${done}/${total} complete…</span>`;
+    btn.disabled = false;
+    btn.textContent = '✕ Cancel';
+    btn.style.background = '#64748b';
+    btn.onclick = cancelCampaign;
+
+    viewResultsWrap.style.display = 'block';
+    viewLink.dataset.campaign = name;
+    viewLink.dataset.ready = 'true';
+    viewLink.style.color = 'var(--primary)';
+    viewLink.style.opacity = '1';
+    viewLink.style.textDecoration = 'underline';
+    viewLink.style.cursor = 'pointer';
+
+    // Start polling for remaining verdicts
+    pollVerdicts(name);
   }
 
   async function resumeCampaign(campaignId) {
