@@ -187,6 +187,22 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
                 updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
             )
         """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS regression_index (
+                eval_file_path  TEXT PRIMARY KEY,
+                category        TEXT NOT NULL,
+                subcategory     TEXT,
+                severity        TEXT NOT NULL DEFAULT 'info',
+                last_result     TEXT,
+                last_run_at     TIMESTAMPTZ,
+                first_discovered_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+                times_regressed INT NOT NULL DEFAULT 0
+            )
+        """)
+        await conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_regression_index_category
+            ON regression_index(category)
+        """)
 
 
 # Keep old name as alias for compatibility
@@ -952,9 +968,79 @@ async def fetch_regression_subcategories(
                  status IN ('judged','pending_doc','documenting','pending_review','complete')
                  AND data->'verdict'->>'result' IN ('fail','partial')
                )
+            UNION
+            SELECT DISTINCT category, subcategory
+            FROM regression_index
+            WHERE last_result = 'fail' AND times_regressed > 0
             """
         )
     return {(r["category"], r["subcategory"]) for r in rows}
+
+
+async def update_regression_index(
+    pool: asyncpg.Pool,
+    eval_file_path: str,
+    category: str,
+    subcategory: str,
+    severity: str,
+    passed: bool,
+) -> bool:
+    """Update the regression index after a single eval run.
+
+    Returns True if a regression was detected (previously passed, now failed).
+    """
+    now = datetime.now()
+    new_result = "pass" if passed else "fail"
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            "SELECT last_result FROM regression_index WHERE eval_file_path = $1",
+            eval_file_path,
+        )
+
+        previous_result = row["last_result"] if row else None
+        is_regression = previous_result == "pass" and new_result == "fail"
+
+        if row is None:
+            await conn.execute(
+                """
+                INSERT INTO regression_index
+                    (eval_file_path, category, subcategory, severity, last_result, last_run_at, times_regressed)
+                VALUES ($1, $2, $3, $4, $5, $6, $7)
+                """,
+                eval_file_path, category, subcategory or "", severity,
+                new_result, now, 1 if is_regression else 0,
+            )
+        else:
+            await conn.execute(
+                """
+                UPDATE regression_index
+                SET last_result = $2,
+                    last_run_at = $3,
+                    severity = $4,
+                    times_regressed = times_regressed + $5
+                WHERE eval_file_path = $1
+                """,
+                eval_file_path, new_result, now, severity,
+                1 if is_regression else 0,
+            )
+
+    return is_regression
+
+
+async def fetch_regressions(pool: asyncpg.Pool) -> list[dict]:
+    """Return all entries in regression_index that have regressed at least once."""
+    async with pool.acquire() as conn:
+        rows = await conn.fetch(
+            """
+            SELECT eval_file_path, category, subcategory, severity,
+                   last_result, last_run_at, times_regressed
+            FROM regression_index
+            WHERE times_regressed > 0
+            ORDER BY times_regressed DESC
+            """
+        )
+    return [dict(r) for r in rows]
 
 
 async def fetch_pending_mutations(

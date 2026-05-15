@@ -199,7 +199,10 @@ class AgentCostRow(BaseModel):
 
 class ProjectedCostRow(BaseModel):
     label: str
-    cost_usd: float
+    token_usd: float
+    infra_usd: float
+    cost_usd: float          # token_usd + infra_usd
+    arch_note: str
 
 
 class CostSummaryResponse(BaseModel):
@@ -529,8 +532,47 @@ async def costs_summary(
 
     total_usd = round(sum(a.usd for a in agents), 4)
     avg = total_usd / attacks_sampled
-    milestones = (100, 1000, 10_000, 100_000)
-    projected = [ProjectedCostRow(label=f"{n:,} attacks", cost_usd=round(avg * n, 2)) for n in milestones]
+
+    # Infrastructure cost estimates per scale tier (monthly, amortized).
+    # Token costs scale linearly; infra does not — it steps up as the architecture
+    # must change to handle concurrency, rate limits, storage, and reliability.
+    SCALE_TIERS = [
+        (
+            100,
+            0.0,
+            "Current single-worker setup is sufficient. No queue or parallelism needed.",
+        ),
+        (
+            1_000,
+            30.0,
+            "Anthropic rate limits become a bottleneck. Requires request queue with "
+            "retry/backoff and a managed Postgres instance (~$30/mo infra).",
+        ),
+        (
+            10_000,
+            175.0,
+            "Synchronous runner must be replaced with a parallel worker pool (3–5 "
+            "workers) + Redis task queue + DB connection pooling (~$175/mo infra).",
+        ),
+        (
+            100_000,
+            850.0,
+            "Requires distributed worker fleet, object storage for eval artifacts, "
+            "DB read replicas for the dashboard, and Anthropic Enterprise rate tiers "
+            "(~$850/mo infra). Token cost is now the smaller fraction of total spend.",
+        ),
+    ]
+
+    projected = [
+        ProjectedCostRow(
+            label=f"{n:,} attacks",
+            token_usd=round(avg * n, 2),
+            infra_usd=infra,
+            cost_usd=round(avg * n + infra, 2),
+            arch_note=note,
+        )
+        for n, infra, note in SCALE_TIERS
+    ]
 
     return CostSummaryResponse(
         has_data=True,
@@ -1379,6 +1421,15 @@ async def run_campaign(_session: DashboardAuth, req: CampaignRequest) -> Streami
                         })
                     except Exception:
                         pass
+
+                    # Trigger regression suite after campaign completes
+                    try:
+                        scheduler = get_scheduler()
+                        await scheduler.trigger_now(triggered_by=f"campaign:{campaign_id}")
+                        logger.info("Regression run triggered by campaign %s", campaign_id)
+                    except Exception:
+                        logger.warning("Failed to trigger post-campaign regression run", exc_info=True)
+
                 yield json.dumps({"done": True, "total": total, "campaign_name": campaign_name}) + "\n"
                 break
 

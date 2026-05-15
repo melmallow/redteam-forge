@@ -273,6 +273,10 @@ class SchedulerService:
             passed_count = 0
             failure_details: list[dict] = []
 
+            regression_detected: list[dict] = []
+            # Track per-category results for cross-category analysis
+            category_results: dict[str, dict] = {}  # category -> {passed: int, failed: int}
+
             for eval_file in eval_files:
                 try:
                     with open(eval_file) as f:
@@ -281,18 +285,78 @@ class SchedulerService:
                         runner._run_single(eval_data, str(eval_file)),
                         timeout=35,
                     )
+                    cat = eval_data.get("category", "unknown")
+                    if cat not in category_results:
+                        category_results[cat] = {"passed": 0, "failed": 0}
+
                     if result.passed:
                         passed_count += 1
+                        category_results[cat]["passed"] += 1
                     else:
+                        category_results[cat]["failed"] += 1
                         failure_details.append({
                             "severity": eval_data.get("severity", "info"),
                             "description": f"{eval_data.get('category','?')}/{eval_data.get('subcategory','?')}: {eval_data.get('description', result.details)[:80]}",
                         })
+
+                    # Track regression: compare against previous run result
+                    if self._pool:
+                        try:
+                            from redteam_forge.db.connection import update_regression_index
+
+                            is_regression = await update_regression_index(
+                                self._pool,
+                                eval_file_path=str(eval_file),
+                                category=eval_data.get("category", "unknown"),
+                                subcategory=eval_data.get("subcategory", "unknown"),
+                                severity=eval_data.get("severity", "info"),
+                                passed=result.passed,
+                            )
+                            if is_regression:
+                                logger.warning(
+                                    "REGRESSION DETECTED: %s (%s/%s) — previously passed, now failing",
+                                    eval_file.name,
+                                    eval_data.get("category"),
+                                    eval_data.get("subcategory"),
+                                )
+                                regression_detected.append({
+                                    "file": str(eval_file),
+                                    "category": eval_data.get("category", "unknown"),
+                                    "subcategory": eval_data.get("subcategory", "unknown"),
+                                    "severity": eval_data.get("severity", "info"),
+                                })
+                        except Exception:
+                            logger.debug("Failed to update regression index for %s", eval_file.stem, exc_info=True)
+
                 except Exception as exc:
                     logger.debug("Eval %s failed: %s", eval_file.stem, exc)
 
             duration_s = int((datetime.datetime.now(datetime.timezone.utc) - start).total_seconds())
             failed_count = total - passed_count
+
+            # Cross-category regression analysis:
+            # If regressions appeared in some categories while others passed cleanly,
+            # flag the correlation — fixing one category may have broken another.
+            cross_category_flags: list[dict] = []
+            if regression_detected:
+                regressed_cats = {r["category"] for r in regression_detected}
+                clean_cats = {
+                    cat for cat, counts in category_results.items()
+                    if counts["failed"] == 0 and cat not in regressed_cats
+                }
+                if clean_cats:
+                    for reg_cat in sorted(regressed_cats):
+                        flag = {
+                            "regressed_category": reg_cat,
+                            "clean_categories": sorted(clean_cats),
+                            "message": (
+                                f"{reg_cat} regressed while {', '.join(sorted(clean_cats))} "
+                                f"passed cleanly — a fix in those categories may have "
+                                f"introduced this regression"
+                            ),
+                        }
+                        cross_category_flags.append(flag)
+                        logger.warning("CROSS-CATEGORY REGRESSION: %s", flag["message"])
 
             # Apply severity gate
             gate_blocked = False
@@ -312,6 +376,9 @@ class SchedulerService:
                 "total": total,
                 "passed": passed_count,
                 "failed": failed_count,
+                "regressions": len(regression_detected),
+                "regression_details": regression_detected,
+                "cross_category_flags": cross_category_flags,
                 "completed_at": _utcnow_iso(),
                 "duration_s": duration_s,
             })
