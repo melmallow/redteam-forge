@@ -357,7 +357,19 @@ class SchedulerService:
             set_commit_status,
         )
 
+        # Load fresh config from DB to pick up token changes without restart
         cfg = self._config
+        if self._pool:
+            try:
+                async with self._pool.acquire() as conn:
+                    row = await conn.fetchrow(
+                        "SELECT value FROM app_config WHERE key = 'cicd_config'"
+                    )
+                    if row:
+                        import json as _json
+                        cfg = _json.loads(row["value"])
+            except Exception:
+                pass  # Fall back to cached config
         gitlab_url = cfg.get("gitlab_project_url", "")
         api_token = cfg.get("gitlab_api_token", "")
         if not gitlab_url or not api_token:
