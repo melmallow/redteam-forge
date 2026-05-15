@@ -110,6 +110,10 @@ async def lifespan(app: FastAPI):
     else:
         print("[redteam-forge] DATABASE_URL not set — running without persistence")
 
+    # Prime CI/CD config cache from DB (or file fallback)
+    global _cicd_config_cache
+    _cicd_config_cache = await _load_cicd_config_from_db()
+
     # Start scheduler (works with or without DB)
     scheduler = get_scheduler()
     cicd_cfg = _load_cicd_config()
@@ -1417,9 +1421,49 @@ async def resume_campaign_endpoint(
 _CICD_CONFIG_PATH = Path("config/cicd_config.json")
 _TOKEN_MASK = "***"
 
+# In-memory cache for CI/CD config (loaded from DB on startup, updated on save)
+_cicd_config_cache: dict | None = None
 
-def _load_cicd_config() -> dict:
-    """Load CI/CD config from disk. Returns empty dict if not yet saved."""
+
+async def _load_cicd_config_from_db() -> dict:
+    """Load CI/CD config from the database. Returns empty dict if not yet saved."""
+    if _db_pool is None:
+        return _load_cicd_config_from_file()
+    try:
+        async with _db_pool.acquire() as conn:
+            row = await conn.fetchrow(
+                "SELECT value FROM app_config WHERE key = 'cicd_config'"
+            )
+            if row:
+                return json.loads(row["value"])
+    except Exception:
+        pass
+    return {}
+
+
+async def _save_cicd_config_to_db(data: dict) -> None:
+    """Persist CI/CD config to the database, preserving tokens when masked."""
+    existing = await _load_cicd_config_from_db()
+    for key in ("gitlab_api_token", "gitlab_service_token"):
+        if data.get(key) == _TOKEN_MASK:
+            data[key] = existing.get(key, "")
+    if _db_pool is None:
+        _save_cicd_config_to_file(data)
+        return
+    async with _db_pool.acquire() as conn:
+        await conn.execute(
+            """INSERT INTO app_config (key, value, updated_at)
+               VALUES ('cicd_config', $1::jsonb, now())
+               ON CONFLICT (key)
+               DO UPDATE SET value = EXCLUDED.value, updated_at = now()""",
+            json.dumps(data),
+        )
+    global _cicd_config_cache
+    _cicd_config_cache = data
+
+
+def _load_cicd_config_from_file() -> dict:
+    """Fallback: load CI/CD config from disk (local dev without DATABASE_URL)."""
     if _CICD_CONFIG_PATH.exists():
         try:
             return json.loads(_CICD_CONFIG_PATH.read_text())
@@ -1428,15 +1472,22 @@ def _load_cicd_config() -> dict:
     return {}
 
 
-def _save_cicd_config(data: dict) -> None:
-    """Persist CI/CD config to disk, preserving existing tokens when masked value sent."""
+def _save_cicd_config_to_file(data: dict) -> None:
+    """Fallback: persist CI/CD config to disk (local dev without DATABASE_URL)."""
     _CICD_CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    existing = _load_cicd_config()
-    # Preserve stored tokens if the client sends back the mask placeholder
+    existing = _load_cicd_config_from_file()
     for key in ("gitlab_api_token", "gitlab_service_token"):
         if data.get(key) == _TOKEN_MASK:
             data[key] = existing.get(key, "")
     _CICD_CONFIG_PATH.write_text(json.dumps(data, indent=2))
+
+
+def _load_cicd_config() -> dict:
+    """Synchronous accessor — returns cached config or empty dict."""
+    if _cicd_config_cache is not None:
+        return _cicd_config_cache
+    # Fallback to file for local dev / before cache is primed
+    return _load_cicd_config_from_file()
 
 
 def _mask_cicd_config(cfg: dict) -> dict:
@@ -1451,7 +1502,8 @@ def _mask_cicd_config(cfg: dict) -> dict:
 @app.get("/api/cicd/config")
 async def get_cicd_config(_session: DashboardAuth) -> dict:
     """Return current CI/CD integration config (tokens masked)."""
-    return _mask_cicd_config(_load_cicd_config())
+    cfg = await _load_cicd_config_from_db()
+    return _mask_cicd_config(cfg)
 
 
 class CicdConfigRequest(BaseModel):
@@ -1467,10 +1519,10 @@ class CicdConfigRequest(BaseModel):
 
 @app.post("/api/cicd/config")
 async def save_cicd_config(_session: DashboardAuth, req: CicdConfigRequest) -> dict:
-    """Save CI/CD integration config to disk and hot-reload the scheduler."""
+    """Save CI/CD integration config to DB and hot-reload the scheduler."""
     try:
         data = req.model_dump()
-        _save_cicd_config(data)
+        await _save_cicd_config_to_db(data)
         # Hot-reload the scheduler so the new schedule takes effect immediately
         get_scheduler().update_config(_load_cicd_config())
         return {"status": "saved"}
@@ -1491,7 +1543,8 @@ async def test_cicd_connection(_session: DashboardAuth, req: CicdTestRequest) ->
     token = req.gitlab_api_token
     # If the client sent back the mask, use the stored token instead
     if token == _TOKEN_MASK:
-        token = _load_cicd_config().get("gitlab_api_token", "")
+        cfg = await _load_cicd_config_from_db()
+        token = cfg.get("gitlab_api_token", "")
 
     if not token:
         return {"ok": False, "error": "No API token provided"}
@@ -1529,6 +1582,71 @@ async def test_cicd_connection(_session: DashboardAuth, req: CicdTestRequest) ->
         return {"ok": False, "error": "Could not reach GitLab — check the project URL"}
     except Exception as exc:
         return {"ok": False, "error": str(exc)}
+
+
+# ── GitLab Webhook ─────────────────────────────────────────────────────────────
+
+@app.post("/api/webhook/gitlab", status_code=202)
+async def gitlab_webhook(request: Request) -> dict:
+    """Receive GitLab MR webhook events and trigger regression scans."""
+    from redteam_forge.gitlab_client import set_commit_status
+    from urllib.parse import urlparse
+
+    # Verify secret token
+    cfg = await _load_cicd_config_from_db()
+    expected_token = cfg.get("gitlab_service_token", "")
+    received_token = request.headers.get("X-Gitlab-Token", "")
+    if not expected_token or received_token != expected_token:
+        raise HTTPException(status_code=401, detail="Invalid webhook token")
+
+    # Parse the event
+    event_type = request.headers.get("X-Gitlab-Event", "")
+    if event_type != "Merge Request Hook":
+        return {"status": "ignored", "reason": f"event type: {event_type}"}
+
+    body = await request.json()
+    attrs = body.get("object_attributes", {})
+    action = attrs.get("action", "")
+
+    if action not in ("open", "reopen", "update"):
+        return {"status": "ignored", "reason": f"action: {action}"}
+
+    # Check target branch matches watch_branch
+    target_branch = attrs.get("target_branch", "")
+    watch_branch = cfg.get("watch_branch", "main")
+    if target_branch != watch_branch:
+        return {"status": "ignored", "reason": f"target branch {target_branch} != {watch_branch}"}
+
+    # Extract MR metadata
+    project = body.get("project", {})
+    mr_iid = attrs.get("iid")
+    project_id = project.get("id")
+    commit_sha = attrs.get("last_commit", {}).get("id", "")
+    source_branch = attrs.get("source_branch", "")
+
+    if not all([mr_iid, project_id, commit_sha]):
+        raise HTTPException(status_code=400, detail="Missing MR metadata in payload")
+
+    mr_context = {
+        "mr_iid": mr_iid,
+        "project_id": project_id,
+        "commit_sha": commit_sha,
+        "source_branch": source_branch,
+    }
+
+    # Set pending commit status
+    gitlab_url = cfg.get("gitlab_project_url", "")
+    api_token = cfg.get("gitlab_api_token", "")
+    if gitlab_url and api_token:
+        parsed = urlparse(gitlab_url.rstrip("/"))
+        host = f"{parsed.scheme}://{parsed.netloc}"
+        await set_commit_status(host, api_token, project_id, commit_sha, "pending", "Regression scan queued")
+
+    # Trigger async run
+    scheduler = get_scheduler()
+    run_id = await scheduler.trigger_now(triggered_by="gitlab_mr", mr_context=mr_context)
+
+    return {"status": "triggered", "run_id": run_id}
 
 
 # ── Scheduled Runs ────────────────────────────────────────────────────────────
