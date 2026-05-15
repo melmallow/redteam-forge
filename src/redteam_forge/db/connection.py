@@ -287,14 +287,22 @@ async def fail_stale_campaigns(pool: asyncpg.Pool) -> int:
 
 
 async def load_campaign_runs(pool: asyncpg.Pool) -> list[dict]:
-    """Load recent campaign runs."""
+    """Load recent campaign runs with live completed-attack counts."""
     async with pool.acquire() as conn:
         rows = await conn.fetch(
             """
-            SELECT id, name, status, categories, total_attacks,
-                   completed_attacks, started_at, completed_at, summary
-            FROM campaign_runs
-            ORDER BY started_at DESC
+            SELECT cr.id, cr.name, cr.status, cr.categories, cr.total_attacks,
+                   COALESCE(ec.done, 0) AS completed_attacks,
+                   cr.started_at, cr.completed_at, cr.summary
+            FROM campaign_runs cr
+            LEFT JOIN LATERAL (
+                SELECT COUNT(*) AS done
+                FROM eval_cases
+                WHERE campaign_name = cr.name
+                  AND status IN ('judged','complete','pending_review','skipped',
+                                 'overturned','error_attack','error_judge','error_doc')
+            ) ec ON true
+            ORDER BY cr.started_at DESC
             LIMIT 20
             """
         )
