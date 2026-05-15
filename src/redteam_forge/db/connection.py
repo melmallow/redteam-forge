@@ -171,6 +171,22 @@ async def ensure_tables(pool: asyncpg.Pool) -> None:
             CREATE INDEX IF NOT EXISTS idx_scheduled_runs_triggered_at
             ON scheduled_runs(triggered_at DESC)
         """)
+        for col in [
+            "mr_iid INT",
+            "mr_project_id INT",
+            "commit_sha TEXT",
+            "source_branch TEXT",
+        ]:
+            await conn.execute(f"""
+                ALTER TABLE scheduled_runs ADD COLUMN IF NOT EXISTS {col}
+            """)
+        await conn.execute("""
+            CREATE TABLE IF NOT EXISTS app_config (
+                key     TEXT PRIMARY KEY,
+                value   JSONB NOT NULL,
+                updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+            )
+        """)
 
 
 # Keep old name as alias for compatibility
