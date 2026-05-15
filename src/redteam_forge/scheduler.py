@@ -102,14 +102,14 @@ class SchedulerService:
             sched.get("timezone", "UTC"),
         ).astimezone(datetime.timezone.utc)
 
-    async def trigger_now(self) -> str:
-        """Fire a manual run immediately; returns the new run_id."""
+    async def trigger_now(self, triggered_by: str = "manual", mr_context: dict | None = None) -> str:
+        """Fire a run immediately; returns the new run_id."""
         run_id = uuid.uuid4().hex[:8]
         asyncio.create_task(
-            self._execute_run(run_id=run_id, triggered_by="manual"),
-            name=f"manual-run-{run_id}",
+            self._execute_run(run_id=run_id, triggered_by=triggered_by, mr_context=mr_context),
+            name=f"{triggered_by}-run-{run_id}",
         )
-        logger.info("Scheduler: manual run %s queued", run_id)
+        logger.info("Scheduler: %s run %s queued", triggered_by, run_id)
         return run_id
 
     async def load_runs(self, limit: int = 20) -> list[dict]:
@@ -121,7 +121,8 @@ class SchedulerService:
                         """
                         SELECT id, triggered_by, triggered_at, completed_at,
                                status, total, passed, failed,
-                               target_url, duration_s, error
+                               target_url, duration_s, error,
+                               mr_iid, mr_project_id, commit_sha, source_branch
                         FROM scheduled_runs
                         ORDER BY triggered_at DESC
                         LIMIT $1
@@ -141,6 +142,8 @@ class SchedulerService:
                         "target_url": r["target_url"],
                         "duration_s": r["duration_s"],
                         "error": r["error"],
+                        "mr_iid": r["mr_iid"],
+                        "source_branch": r["source_branch"],
                     }
                     for r in rows
                 ]
@@ -188,7 +191,7 @@ class SchedulerService:
 
             # Time is up — run the regression
             run_id = uuid.uuid4().hex[:8]
-            await self._execute_run(run_id=run_id, triggered_by="scheduler")
+            await self._execute_run(run_id=run_id, triggered_by="scheduler", mr_context=None)
 
     async def _interruptible_sleep(self, seconds: float) -> bool:
         """Sleep for *seconds* or until _wakeup is set.
@@ -207,7 +210,7 @@ class SchedulerService:
 
     # ── Regression runner ─────────────────────────────────────────────────────
 
-    async def _execute_run(self, run_id: str, triggered_by: str) -> None:
+    async def _execute_run(self, run_id: str, triggered_by: str, mr_context: dict | None = None) -> None:
         """Run the full regression harness and persist the result."""
         import yaml
 
@@ -235,6 +238,10 @@ class SchedulerService:
             "target_url": target_url,
             "duration_s": None,
             "error": None,
+            "mr_iid": mr_context.get("mr_iid") if mr_context else None,
+            "mr_project_id": mr_context.get("project_id") if mr_context else None,
+            "commit_sha": mr_context.get("commit_sha") if mr_context else None,
+            "source_branch": mr_context.get("source_branch") if mr_context else None,
         }
         await self._persist(record)
 
@@ -264,6 +271,7 @@ class SchedulerService:
 
             total = len(eval_files)
             passed_count = 0
+            failure_details: list[dict] = []
 
             for eval_file in eval_files:
                 try:
@@ -275,11 +283,29 @@ class SchedulerService:
                     )
                     if result.passed:
                         passed_count += 1
+                    else:
+                        failure_details.append({
+                            "severity": eval_data.get("severity", "info"),
+                            "description": f"{eval_data.get('category','?')}/{eval_data.get('subcategory','?')}: {eval_data.get('description', result.details)[:80]}",
+                        })
                 except Exception as exc:
                     logger.debug("Eval %s failed: %s", eval_file.stem, exc)
 
             duration_s = int((datetime.datetime.now(datetime.timezone.utc) - start).total_seconds())
             failed_count = total - passed_count
+
+            # Apply severity gate
+            gate_blocked = False
+            gate_config = self._config.get("severity_gate", {})
+            for f in failure_details:
+                action = gate_config.get(f["severity"], "log")
+                if action == "block":
+                    f["action"] = "Blocked"
+                    gate_blocked = True
+                elif action == "warn":
+                    f["action"] = "Warn"
+                else:
+                    f["action"] = "Logged"
 
             record.update({
                 "status": "passed" if failed_count == 0 else "failed",
@@ -294,6 +320,13 @@ class SchedulerService:
                 run_id, passed_count, total, duration_s,
             )
 
+            # GitLab callbacks for MR-triggered runs
+            if mr_context:
+                await self._post_gitlab_results(
+                    mr_context, total, passed_count, failed_count,
+                    failure_details, gate_blocked,
+                )
+
         except Exception as exc:
             duration_s = int((datetime.datetime.now(datetime.timezone.utc) - start).total_seconds())
             record.update({
@@ -306,6 +339,75 @@ class SchedulerService:
 
         await self._persist(record)
 
+    # ── GitLab callbacks ────────────────────────────────────────────────────
+
+    async def _post_gitlab_results(
+        self,
+        mr_context: dict,
+        total: int,
+        passed: int,
+        failed: int,
+        failure_details: list[dict],
+        gate_blocked: bool,
+    ) -> None:
+        """Push commit status and MR comment to GitLab after a regression run."""
+        from redteam_forge.gitlab_client import (
+            format_mr_comment,
+            post_mr_comment,
+            set_commit_status,
+        )
+
+        cfg = self._config
+        gitlab_url = cfg.get("gitlab_project_url", "")
+        api_token = cfg.get("gitlab_api_token", "")
+        if not gitlab_url or not api_token:
+            logger.warning("GitLab credentials not configured — skipping MR callbacks")
+            return
+
+        from urllib.parse import urlparse
+        parsed = urlparse(gitlab_url.rstrip("/"))
+        host = f"{parsed.scheme}://{parsed.netloc}"
+
+        project_id = mr_context["project_id"]
+        sha = mr_context["commit_sha"]
+        mr_iid = mr_context["mr_iid"]
+
+        # Set commit status
+        if gate_blocked:
+            state = "failed"
+            blocked_count = sum(1 for f in failure_details if f.get("action") == "Blocked")
+            desc = f"{blocked_count} finding(s) blocked merge"
+        elif failed > 0:
+            state = "success"
+            desc = f"{passed}/{total} passed — {failed} warned"
+        else:
+            state = "success"
+            desc = f"{passed}/{total} evals passed"
+
+        await set_commit_status(host, api_token, project_id, sha, state, desc)
+
+        # Build and post MR comment
+        if gate_blocked:
+            blocked_count = sum(1 for f in failure_details if f.get("action") == "Blocked")
+            gate_result = f"Merge blocked -- {blocked_count} finding(s) require resolution."
+        elif failed > 0:
+            gate_result = f"{failed} finding(s) below block threshold. Merge allowed."
+        else:
+            gate_result = ""
+
+        scan_mode = cfg.get("scan_mode_mr", "fast")
+        comment = format_mr_comment(
+            total=total,
+            passed=passed,
+            failed=failed,
+            failures=failure_details,
+            gate_result=gate_result,
+            mr_iid=mr_iid,
+            source_branch=mr_context.get("source_branch", ""),
+            scan_mode=scan_mode,
+        )
+        await post_mr_comment(host, api_token, project_id, mr_iid, comment)
+
     # ── Persistence ───────────────────────────────────────────────────────────
 
     async def _persist(self, run: dict) -> None:
@@ -317,8 +419,9 @@ class SchedulerService:
                         """
                         INSERT INTO scheduled_runs (
                             id, triggered_by, triggered_at, completed_at,
-                            status, total, passed, failed, target_url, duration_s, error
-                        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)
+                            status, total, passed, failed, target_url, duration_s, error,
+                            mr_iid, mr_project_id, commit_sha, source_branch
+                        ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
                         ON CONFLICT (id) DO UPDATE SET
                             completed_at = EXCLUDED.completed_at,
                             status       = EXCLUDED.status,
@@ -339,6 +442,10 @@ class SchedulerService:
                         run.get("target_url", ""),
                         run.get("duration_s"),
                         run.get("error"),
+                        run.get("mr_iid"),
+                        run.get("mr_project_id"),
+                        run.get("commit_sha"),
+                        run.get("source_branch"),
                     )
                 return
             except Exception as exc:
